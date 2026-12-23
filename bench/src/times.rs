@@ -67,6 +67,103 @@ pub fn all() {
     }
 }
 
+// Every second letter from U+4E00 on, `n` of them, in order, or the last first
+fn letters(n: usize, back: bool) -> String {
+    let mut out = String::new();
+    for i in 0..n {
+        let k = if back { n - 1 - i } else { i };
+        out.push(char::from_u32(0x4E00 + 2 * k as u32).unwrap_or('a'));
+    }
+    out
+}
+
+// Every third letter from U+4E00 on, `n` of them
+fn thirds(n: usize) -> String {
+    let mut out = String::new();
+    for k in 0..n {
+        out.push(char::from_u32(0x4E00 + 3 * k as u32).unwrap_or('a'));
+    }
+    out
+}
+
+// Patterns made of `n` of something, for the growth table
+fn case(k: usize, n: usize) -> String {
+    match k {
+        0 => "a".repeat(n),
+        1 => {
+            let mut t = String::new();
+            for i in 0..n {
+                t.push_str(&format!("x{}|", i));
+            }
+            t.push('y');
+            t
+        }
+        2 => "(a)".repeat(n),
+        3 => format!("{}a{}", "(".repeat(n), ")".repeat(n)),
+        4 => format!("[{}]", letters(n, false)),
+        5 => format!("[{}]", letters(n, true)),
+        6 => "[ab]".repeat(n),
+        7 => format!("[{}&&[{}]]", letters(n, false), thirds(n)),
+        8 => format!("[{}--[{}]]", letters(n, false), thirds(n)),
+        9 => format!("[{}~~[{}]]", letters(n, false), thirds(n)),
+        10 => format!("[^{}]", letters(n, false)),
+        11 => format!("[{}]", "[a]".repeat(n)),
+        12 => {
+            let mut t = String::from("(?i)");
+            for i in 0..n {
+                t.push((b'a' + (i % 26) as u8) as char);
+            }
+            t
+        }
+        13 => "a{2}".repeat(n),
+        14 => "\\p{Greek}".repeat(n),
+        15 => format!("[{}]", "\\w".repeat(n)),
+        16 => "\\x41".repeat(n),
+        _ => format!("[^[^{}]]", letters(n, true)),
+    }
+}
+
+const CASES: &[(&str, usize)] = &[
+    ("literals", 10_000),
+    ("alternatives", 2_000),
+    ("groups", 10_000),
+    ("groups n deep", 25),
+    ("a class of n letters", 2_000),
+    ("a class of n letters, the last first", 2_000),
+    ("classes", 2_000),
+    ("intersection of two classes of n letters", 2_000),
+    ("difference of two classes of n letters", 2_000),
+    ("symmetric difference of two classes of n letters", 2_000),
+    ("negation of a class of n letters", 2_000),
+    ("a class of n classes", 2_000),
+    ("letters folded", 2_000),
+    ("counted repetitions", 2_000),
+    ("Greek letters", 100),
+    ("a class of n word classes", 100),
+    ("escapes", 2_000),
+    ("negation twice of n letters, the last first", 2_000),
+];
+
+/// How the time grows: each pattern at n, 2n and 4n, and the time at 4n over that at n (4 if it grows with the length).
+pub fn growth() {
+    println!("{:<52} {:>8} {:>12} {:>12} {:>12} {:>6}", "growth", "n", "n", "2n", "4n", "4n/n");
+    for (k, &(name, n)) in CASES.iter().enumerate() {
+        let mut times = [0u64; 3];
+        for (j, m) in [n, 2 * n, 4 * n].iter().enumerate() {
+            let p = case(k, *m);
+            let mut best = u64::MAX;
+            for _ in 0..5 {
+                let start = Instant::now();
+                black_box(crate::parse(black_box(&p)));
+                best = best.min(start.elapsed().as_nanos() as u64);
+            }
+            times[j] = best;
+        }
+        let ratio = times[2] as f64 / times[0].max(1) as f64;
+        println!("{:<52} {:>8} {:>12} {:>12} {:>12} {:>6.1}", name, n, times[0], times[1], times[2], ratio);
+    }
+}
+
 // `[` and every second letter from U+4E00 on, `n` of them, the last first, then `]`
 fn backwards(n: u32) -> String {
     let mut out = String::from("[");

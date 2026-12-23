@@ -425,6 +425,38 @@ canonical form, so their operations take one walk over both and the time grows w
 its square: `[\w&&[^\d]--[_]]+`, with the hundreds of ranges of `\w`, and `\W+`, which negates them, take about as
 long as in the crate. Before those walks, the first took 330 times as long.
 
+### How the time grows
+
+Each pattern is made of n of something, and is parsed at n, 2n and 4n, the best of 5 runs each. The columns give the
+time at 4n, and that time over the time at n: 4 when the time grows with the length, 16 when it grows with its square.
+The letters are every second one from U+4E00 on, and the second class of two is every third; the classes are `[ab]`,
+the class of classes `[[a][a]..]`, the alternatives `x0|x1|..`, the repetitions `a{2}`, the escapes `\x41`.
+
+| Pattern | n | Rattle at 4n | Rust at 4n | Rattle, 4n / n | Rust, 4n / n |
+|:--|--:|--:|--:|--:|--:|
+| literals | 10,000 | 8.4 ms | 5.8 ms | 4.3 | 4.4 |
+| alternatives | 2,000 | 12.5 ms | 10.2 ms | 5.3 | 4.3 |
+| groups | 10,000 | 30.2 ms | 49.6 ms | 4.1 | 5.2 |
+| groups n deep | 25 | 44 µs | 70 µs | 3.9 | 3.1 |
+| a class of n letters | 2,000 | 1.0 ms | 1.9 ms | 4.1 | 4.5 |
+| a class of n letters, the last first | 2,000 | 2.2 ms | 6.7 ms | 4.2 | 10.2 |
+| classes | 2,000 | 3.3 ms | 9.4 ms | 4.3 | 4.3 |
+| intersection of two classes of n letters | 2,000 | 1.4 ms | 3.9 ms | 4.8 | 4.3 |
+| difference of two classes of n letters | 2,000 | 1.7 ms | 5.7 ms | 3.1 | 5.3 |
+| symmetric difference of two classes of n letters | 2,000 | 1.3 ms | 5.8 ms | 4.0 | 4.2 |
+| negation of a class of n letters | 2,000 | 607 µs | 2.9 ms | 4.0 | 4.7 |
+| a class of n classes | 2,000 | 3.7 ms | 6.9 ms | 6.1 | 4.0 |
+| letters folded | 2,000 | 1.9 ms | 6.0 ms | 3.6 | 4.0 |
+| counted repetitions | 2,000 | 7.5 ms | 8.8 ms | 4.4 | 4.0 |
+| Greek letters | 100 | 1.8 ms | 742 µs | 3.9 | 4.1 |
+| a class of n word classes | 100 | 60.8 ms | 2.4 ms | 3.9 | 4.1 |
+| escapes | 2,000 | 3.4 ms | 2.1 ms | 4.3 | 2.0 |
+| negation twice of n letters, the last first | 2,000 | 2.3 ms | 7.0 ms | 3.8 | 8.0 |
+
+No row grows with the square here. A class of n `\w` grows with n, but each union of `\w`'s hundreds of ranges
+takes about 25 times as long as in the crate. `canonical` sorts a class written backwards once, by halves.
+`bazel run //bench -- growth` and `cargo run --release -- growth` in `bench/rust` print the table.
+
 ## FAQ
 
 ### Is the `Hir` the crate's?
