@@ -1,0 +1,172 @@
+-- Copyright 2026 The regex-syntax-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Classes as sets of code points or bytes: a class is a list of ranges, each the first and the last of what it holds.
+-- `unicode` says which: code points up to U+10FFFF without the surrogates, or bytes up to 255.
+
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from Rattle.regex_syntax.types use hir-Hir, parse-Error
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, max, min, not, true, ℕ, ⊤,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+-- Whether a range holds `c`.
+abbrev pub in_range : ℕ × ℕ → ℕ → Bool
+in_range r c = leb r.0 c && leb c r.1
+
+-- Whether a class holds `c`.
+abbrev pub member : List (ℕ × ℕ) → ℕ → Bool
+member [] _ = false
+member (r ∷ rest) c = in_range r c || member rest c
+
+-- The largest member there can be.
+abbrev pub top : Bool → ℕ
+top unicode = cond unicode 1114111 255
+
+-- Whether `c` can be a member: a code point that is no surrogate, or a byte.
+abbrev pub valid : Bool → ℕ → Bool
+valid unicode c = leb c (top unicode) && not (unicode && leb 55296 c && leb c 57343)
+
+-- The next and the one before, over the surrogates for code points.
+abbrev pub next : Bool → ℕ → ℕ
+next unicode c = cond (unicode && eqb c 55295) 57344 (c + 1)
+
+abbrev pub prev : Bool → ℕ → ℕ
+prev unicode c = cond (unicode && eqb c 57344) 55295 (c - 1)
+
+-- Each range starts no later than it ends, at members that can be.
+abbrev pub Wf : Bool → List (ℕ × ℕ) → Type 0
+Wf _ [] = ⊤
+Wf unicode (r ∷ rest) = (r.0 ≤ r.1) × (valid unicode r.0 ≡ true) × (valid unicode r.1 ≡ true) × Wf unicode rest
+
+-- ---- The operations, as the code computes them
+
+-- What is left of `a` without `b`: nothing, `a`, or the parts below and above `b`.
+abbrev pub minus : Bool → ℕ × ℕ → ℕ × ℕ → List (ℕ × ℕ)
+minus unicode a b =
+    cond (leb b.0 a.0 && leb a.1 b.1) []
+      (cond (ltb (min a.1 b.1) (max a.0 b.0)) [ a ]
+        (cond (ltb a.0 b.0) [ (a.0, prev unicode b.0) ] [] ++ cond (ltb b.1 a.1) [ (next unicode b.1, a.1) ] []))
+
+abbrev pub minus_all : Bool → List (ℕ × ℕ) → ℕ × ℕ → List (ℕ × ℕ)
+minus_all _ [] _ = []
+minus_all unicode (a ∷ rest) b = minus unicode a b ++ minus_all unicode rest b
+
+-- `a` without each range of `b`, one after the other.
+abbrev pub diff : Bool → List (ℕ × ℕ) → List (ℕ × ℕ) → List (ℕ × ℕ)
+diff _ a [] = a
+diff unicode a (b ∷ rest) = diff unicode (minus_all unicode a b) rest
+
+-- What two ranges share, if anything.
+abbrev pub meet : ℕ × ℕ → ℕ × ℕ → List (ℕ × ℕ)
+meet a b = cond (leb (max a.0 b.0) (min a.1 b.1)) [ (max a.0 b.0, min a.1 b.1) ] []
+
+abbrev pub meet_all : ℕ × ℕ → List (ℕ × ℕ) → List (ℕ × ℕ)
+meet_all _ [] = []
+meet_all a (b ∷ rest) = meet a b ++ meet_all a rest
+
+-- Each range of `a` with each of `b`.
+abbrev pub inter : List (ℕ × ℕ) → List (ℕ × ℕ) → List (ℕ × ℕ)
+inter [] _ = []
+inter (a ∷ rest) b = meet_all a b ++ inter rest b
+
+-- The intersection of two classes in the canonical form, by one walk over both, as the crate computes it: a range
+-- of `b` that ends before `x` starts is passed, `x` is passed if it ends before the range of `b` starts, and else
+-- they meet, and the one that ends first is passed. `rec` is the walk over the ranges of `a` after `x`.
+abbrev pub walk1 : ℕ × ℕ → (List (ℕ × ℕ) → List (ℕ × ℕ)) → List (ℕ × ℕ) → List (ℕ × ℕ)
+walk1 _ _ [] = []
+walk1 x rec (y ∷ ys) =
+    cond (ltb y.1 x.0) (walk1 x rec ys)
+      (cond (ltb x.1 y.0) (rec (y ∷ ys))
+        (meet x y ++ cond (ltb x.1 y.1) (rec (y ∷ ys)) (walk1 x rec ys)))
+
+abbrev pub walk : List (ℕ × ℕ) → List (ℕ × ℕ) → List (ℕ × ℕ)
+walk [] _ = []
+walk (x ∷ xs) ys = walk1 x (walk xs) ys
+
+-- Whether `a` comes before `b`: by the first member, then by the last.
+abbrev pub before : ℕ × ℕ → ℕ × ℕ → Bool
+before a b = ltb a.0 b.0 || (eqb a.0 b.0 && ltb a.1 b.1)
+
+-- `x` put before the first range that it comes before, if any.
+abbrev pub insert : ℕ × ℕ → List (ℕ × ℕ) → List (ℕ × ℕ)
+insert x [] = [ x ]
+insert x (y ∷ rest) = cond (before y x) (y ∷ insert x rest) (x ∷ y ∷ rest)
+
+-- Each range put in its place, one after the other.
+abbrev pub sort_from : List (ℕ × ℕ) → List (ℕ × ℕ) → List (ℕ × ℕ)
+sort_from acc [] = acc
+sort_from acc (x ∷ rest) = sort_from (insert x acc) rest
+
+-- One more than `x`, unless that would not fit in 32 bits.
+abbrev pub sat : ℕ → ℕ
+sat x = cond (ltb x 4294967295) (x + 1) x
+
+-- Whether two ranges overlap or touch.
+abbrev pub touch : ℕ × ℕ → ℕ × ℕ → Bool
+touch a b = leb (max a.0 b.0) (sat (min a.1 b.1))
+
+-- The ranges joined, each to the one before it if they touch; `cur` is the one being joined to.
+abbrev pub merge_from : Option (ℕ × ℕ) → List (ℕ × ℕ) → List (ℕ × ℕ)
+merge_from None [] = []
+merge_from (Some c) [] = [ c ]
+merge_from None (x ∷ rest) = merge_from (Some x) rest
+merge_from (Some c) (x ∷ rest) =
+    cond (touch c x) (merge_from (Some (min c.0 x.0, max c.1 x.1)) rest) (c ∷ merge_from (Some x) rest)
+
+-- The ranges in order, those that overlap or touch joined.
+abbrev pub canonical : List (ℕ × ℕ) → List (ℕ × ℕ)
+canonical xs = merge_from None (sort_from [] xs)
+
+-- Whether a class is in the canonical form: each range starts no later than it ends, ends within 32 bits, and ends
+-- before the next one starts, with a gap between them. `p` is the range before, if any.
+abbrev pub canon_from : Option (ℕ × ℕ) → List (ℕ × ℕ) → Bool
+canon_from _ [] = true
+canon_from None (x ∷ rest) = leb x.0 x.1 && leb x.1 4294967295 && canon_from (Some x) rest
+canon_from (Some p) (x ∷ rest) = ltb (sat p.1) x.0 && leb x.0 x.1 && leb x.1 4294967295 && canon_from (Some x) rest
+
+abbrev pub canon : List (ℕ × ℕ) → Bool
+canon xs = canon_from None xs
+
+-- Two lists of ranges merged, of two ranges the one first that `before` puts first, as `insert` does. `rec` is the
+-- merge of the ranges after `x`.
+abbrev pub mrg1 : ℕ × ℕ → (List (ℕ × ℕ) → List (ℕ × ℕ)) → List (ℕ × ℕ) → List (ℕ × ℕ)
+mrg1 x rec [] = x ∷ rec []
+mrg1 x rec (y ∷ ys) = cond (before y x) (y ∷ mrg1 x rec ys) (x ∷ rec (y ∷ ys))
+
+abbrev pub mrg : List (ℕ × ℕ) → List (ℕ × ℕ) → List (ℕ × ℕ)
+mrg [] ys = ys
+mrg (x ∷ xs) ys = mrg1 x (mrg xs) ys
+
+-- Whether each range starts no later than it ends, and ends within 32 bits.
+abbrev pub fits : List (ℕ × ℕ) → Bool
+fits [] = true
+fits (x ∷ rest) = leb x.0 x.1 && leb x.1 4294967295 && fits rest
+
+-- The range, if any, as a list.
+abbrev pub opt : Option (ℕ × ℕ) → List (ℕ × ℕ)
+opt None = []
+opt (Some r) = [ r ]
+
+-- Whether every range starts after `m`.
+abbrev pub above : ℕ → List (ℕ × ℕ) → Bool
+above _ [] = true
+above m (y ∷ rest) = ltb m y.0 && above m rest
+
+-- Whether no range of `b` from `y` on can cut the range being cut, if any: it ends before `y` starts.
+abbrev pub clear : Option (ℕ × ℕ) → ℕ × ℕ → Bool
+clear None _ = true
+clear (Some r) y = ltb r.0 y.0 && ltb r.1 y.0
+
+-- Everything there can be.
+abbrev pub full : Bool → List (ℕ × ℕ)
+full unicode = [ (0, top unicode) ]
+
+-- ---- The parser
+
+-- An error says where it was found, at an offset that is no larger than the pattern.
+abbrev pub ErrorFits : Result hir-Hir parse-Error → ℕ → Type 0
+ErrorFits (Ok _) _ = ⊤
+ErrorFits (Err e) n = e.at ≤ n

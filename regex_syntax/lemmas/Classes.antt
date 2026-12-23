@@ -1,0 +1,142 @@
+-- Copyright 2026 The regex-syntax-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the operations on classes do to their members: union, intersection, difference, negation and the canonical
+-- form are those of sets.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, max, min, not, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.regex_syntax.specs use
+    Wf, before, canonical, diff, full, in_range, insert, inter, meet, meet_all, member, merge_from, minus, minus_all,
+    next, prev, sat, sort_from, top, touch, valid
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub member_append : (xs ys : List (ℕ × ℕ)) (c : ℕ) → member (xs ++ ys) c ≡ (member xs c || member ys c)
+member_append [] ys c = refl
+member_append (x ∷ xs) ys c = grind (member_append xs ys c)
+
+-- ---- Difference
+
+pub member_minus : (u : Bool) (a b : ℕ × ℕ) (c : ℕ) → valid u c ≡ true
+    → member (minus u a b) c ≡ (in_range a c && not (in_range b c))
+member_minus u a b c v = grind
+
+pub member_minus_all : (u : Bool) (xs : List (ℕ × ℕ)) (b : ℕ × ℕ) (c : ℕ) → valid u c ≡ true
+    → member (minus_all u xs b) c ≡ (member xs c && not (in_range b c))
+member_minus_all u [] b c v = refl
+member_minus_all u (x ∷ xs) b c v =
+    grind (member_append (minus u x b) (minus_all u xs b) c, member_minus u x b c v, member_minus_all u xs b c v)
+
+pub member_diff : (u : Bool) (a b : List (ℕ × ℕ)) (c : ℕ) → valid u c ≡ true
+    → member (diff u a b) c ≡ (member a c && not (member b c))
+member_diff u a [] c v = grind
+member_diff u a (y ∷ ys) c v = grind (member_diff u (minus_all u a y) ys c v, member_minus_all u a y c v)
+
+-- Negation is the difference from everything there can be.
+pub member_negate : (u : Bool) (a : List (ℕ × ℕ)) (c : ℕ) → valid u c ≡ true
+    → member (diff u (full u) a) c ≡ not (member a c)
+member_negate u a c v = grind (member_diff u (full u) a c v)
+
+-- ---- Intersection
+
+pub member_meet : (a b : ℕ × ℕ) (c : ℕ) → member (meet a b) c ≡ (in_range a c && in_range b c)
+member_meet a b c = grind
+
+pub member_meet_all : (a : ℕ × ℕ) (ys : List (ℕ × ℕ)) (c : ℕ)
+    → member (meet_all a ys) c ≡ (in_range a c && member ys c)
+member_meet_all a [] c = grind
+member_meet_all a (y ∷ ys) c =
+    grind (member_append (meet a y) (meet_all a ys) c, member_meet a y c, member_meet_all a ys c)
+
+pub member_inter : (xs ys : List (ℕ × ℕ)) (c : ℕ) → member (inter xs ys) c ≡ (member xs c && member ys c)
+member_inter [] ys c = refl
+member_inter (x ∷ xs) ys c =
+    grind (member_append (meet_all x ys) (inter xs ys) c, member_meet_all x ys c, member_inter xs ys c)
+
+-- ---- The canonical form
+
+pub member_insert : (x : ℕ × ℕ) (ys : List (ℕ × ℕ)) (c : ℕ) → member (insert x ys) c ≡ (in_range x c || member ys c)
+member_insert x [] c = grind
+member_insert x (y ∷ ys) c = grind (member_insert x ys c)
+
+pub member_sort_from : (acc xs : List (ℕ × ℕ)) (c : ℕ) → member (sort_from acc xs) c ≡ (member acc c || member xs c)
+member_sort_from acc [] c = grind
+member_sort_from acc (x ∷ xs) c = grind (member_sort_from (insert x acc) xs c, member_insert x acc c)
+
+-- Every range starts no later than it ends.
+abbrev pub Ordered : List (ℕ × ℕ) → Type 0
+Ordered [] = ⊤
+Ordered (r ∷ rest) = (r.0 ≤ r.1) × Ordered rest
+
+pub ordered_insert : (x : ℕ × ℕ) (ys : List (ℕ × ℕ)) → x.0 ≤ x.1 → Ordered ys → Ordered (insert x ys)
+ordered_insert x [] h _ = (h, tt)
+ordered_insert x (y ∷ ys) h o = go (before y x) refl (ordered_insert x ys h o.1)
+  where
+    go : (b : Bool) → before y x ≡ b → Ordered (insert x ys) → Ordered (insert x (y ∷ ys))
+    go true e ih = rw e (o.0, ih)
+    go false e _ = rw e (h, o)
+
+pub ordered_sort_from : (acc xs : List (ℕ × ℕ)) → Ordered acc → Ordered xs → Ordered (sort_from acc xs)
+ordered_sort_from acc [] oa _ = oa
+ordered_sort_from acc (x ∷ xs) oa ox = ordered_sort_from (insert x acc) xs (ordered_insert x acc ox.0 oa) ox.1
+
+-- What an optional range holds.
+abbrev pub member_opt : Option (ℕ × ℕ) → ℕ → Bool
+member_opt None _ = false
+member_opt (Some r) c = in_range r c
+
+abbrev pub OrderedOpt : Option (ℕ × ℕ) → Type 0
+OrderedOpt None = ⊤
+OrderedOpt (Some r) = r.0 ≤ r.1
+
+-- Two ranges that touch hold, joined, what they hold apart.
+pub join_touching : (a b : ℕ × ℕ) (c : ℕ) → a.0 ≤ a.1 → b.0 ≤ b.1 → touch a b ≡ true
+    → in_range (min a.0 b.0, max a.1 b.1) c ≡ (in_range a c || in_range b c)
+join_touching a b c ha hb t = grind
+
+pub member_merge_from : (o : Option (ℕ × ℕ)) (xs : List (ℕ × ℕ)) (c : ℕ) → OrderedOpt o → Ordered xs
+    → member (merge_from o xs) c ≡ (member_opt o c || member xs c)
+member_merge_from None [] c _ _ = refl
+member_merge_from (Some r) [] c _ _ = grind
+member_merge_from None (x ∷ xs) c _ ox = grind (member_merge_from (Some x) xs c ox.0 ox.1)
+member_merge_from (Some r) (x ∷ xs) c hr ox =
+    let joined : (min r.0 x.0) ≤ (max r.1 x.1) = omega only (hr, ox.0) in
+    go (touch r x) refl (member_merge_from (Some (min r.0 x.0, max r.1 x.1)) xs c joined ox.1)
+        (member_merge_from (Some x) xs c ox.0 ox.1)
+  where
+    go : (t : Bool) → touch r x ≡ t
+        → member (merge_from (Some (min r.0 x.0, max r.1 x.1)) xs) c
+            ≡ (in_range (min r.0 x.0, max r.1 x.1) c || member xs c)
+        → member (merge_from (Some x) xs) c ≡ (in_range x c || member xs c)
+        → member (merge_from (Some r) (x ∷ xs)) c ≡ (member_opt (Some r) c || member (x ∷ xs) c)
+    go true e ih _ = rw e (grind (ih, join_touching r x c hr ox.0 e))
+    go false e _ ih = rw e (grind (ih))
+
+-- The canonical form holds what the ranges hold.
+pub member_canonical : (xs : List (ℕ × ℕ)) (c : ℕ) → Ordered xs → member (canonical xs) c ≡ member xs c
+member_canonical xs c o =
+    grind (member_merge_from None (sort_from [] xs) c tt (ordered_sort_from [] xs tt o), member_sort_from [] xs c)
+
+pub ordered_wf : (u : Bool) (xs : List (ℕ × ℕ)) → Wf u xs → Ordered xs
+ordered_wf u [] _ = tt
+ordered_wf u (x ∷ xs) w = (w.0, ordered_wf u xs w.3)
+
+pub ordered_append : (xs ys : List (ℕ × ℕ)) → Ordered xs → Ordered ys → Ordered (xs ++ ys)
+ordered_append [] ys _ oy = oy
+ordered_append (x ∷ xs) ys ox oy = (ox.0, ordered_append xs ys ox.1 oy)
+
+-- ---- Union and symmetric difference
+
+-- The union holds what either class holds.
+pub member_union : (a b : List (ℕ × ℕ)) (c : ℕ) → Ordered a → Ordered b
+    → member (canonical (a ++ b)) c ≡ (member a c || member b c)
+member_union a b c oa ob = member_canonical (a ++ b) c (ordered_append a b oa ob) ∙ member_append a b c
+
+-- The symmetric difference holds what exactly one of the classes holds.
+pub member_symmetric : (u : Bool) (a b : List (ℕ × ℕ)) (c : ℕ) → valid u c ≡ true → Ordered a → Ordered b
+    → member (diff u (canonical (a ++ b)) (inter a b)) c
+        ≡ ((member a c || member b c) && not (member a c && member b c))
+member_symmetric u a b c v oa ob =
+    member_diff u (canonical (a ++ b)) (inter a b) c v ∙ grind (member_union a b c oa ob, member_inter a b c)

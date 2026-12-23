@@ -1,0 +1,108 @@
+-- Copyright 2026 The regex-syntax-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    List, None, ◌&&◌, ◌∷◌, Option, Some, [], cond, false, not, true, ℕ, ◌++◌, ◌≡◌, drop, length, ◌-◌, ◌+◌
+from RattleOwnership.References use RefValue
+from Rattle.regex_syntax.specs use
+    canon, full, opt, canon_from, fits, mrg, walk, diff, inter, insert, meet_all, merge_from, minus_all, sort_from
+from Rattle.regex_syntax.crate.given use
+    class-canonical-given, class-is_canon-given, class-diff_walk-given, class-cut-given, class-negate_walk-given,
+    class-fits-given, class-join_merged-given, class-pick-given, class-put-given, class-walk-given,
+    class-sort_and_join-given, class-copy-given, class-difference-given, class-insert-given, class-intersection-given,
+    class-meet_all_into-given, class-minus_all_into-given, class-union-given
+
+abbrev pub class-copy {𝓁} : class-copy-given {𝓁, _}
+class-copy = record {
+  loop-x = λ now. now.out ++ now.x-iterator ≡ now.a.now;
+}
+
+abbrev pub class-minus_all_into {𝓁} : class-minus_all_into-given {𝓁, _}
+class-minus_all_into = record {
+  loop-x = λ now. now.out.old ++ minus_all now.unicode now.x-iterator now.b
+      ≡ now.args.out.old ++ minus_all now.unicode now.a.now now.b;
+}
+
+abbrev pub class-difference {𝓁} : class-difference-given {𝓁, _}
+class-difference = record {
+  loop-y = λ now. diff now.unicode now.cur now.y-iterator ≡ diff now.unicode now.a.now now.b.now;
+}
+
+abbrev pub class-meet_all_into {𝓁} : class-meet_all_into-given {𝓁, _}
+class-meet_all_into = record {
+  loop-y = λ now. now.out.old ++ meet_all now.a now.y-iterator ≡ now.args.out.old ++ meet_all now.a now.b.now;
+}
+
+abbrev pub class-intersection {𝓁} : class-intersection-given {𝓁, _}
+class-intersection = record {
+  loop-x = λ now. now.out ++ inter now.x-iterator now.b.now ≡ inter now.a.now now.b.now;
+}
+
+abbrev pub class-insert {𝓁} : class-insert-given {𝓁, _}
+class-insert = record {
+  loop-y = λ now. cond now.placed (now.out ++ now.y-iterator) (now.out ++ insert now.x now.y-iterator)
+      ≡ insert now.x now.v.now;
+}
+
+abbrev pub class-walk {𝓁} : class-walk-given {𝓁, _}
+class-walk = record {
+  loop-i = λ now. now.out ++ walk (drop now.i now.a.now) (drop now.j now.b.now) ≡ walk now.a.now now.b.now;
+  loop-i-measure = λ now. (length now.a - now.i) + (length now.b - now.j);
+}
+
+abbrev pub class-fits {𝓁} : class-fits-given {𝓁, _}
+class-fits = record {
+  loop-x = λ now. (now.ok && fits now.x-iterator) ≡ fits now.a.now;
+}
+
+abbrev pub class-join_merged {𝓁} : class-join_merged-given {𝓁, _}
+class-join_merged = record {
+  loop-i = λ now. now.out ++ merge_from now.cur (mrg (drop now.i now.a.now) (drop now.j now.b.now))
+    ≡ merge_from None (mrg now.a.now now.b.now);
+  loop-i-measure = λ now. (length now.a - now.i) + (length now.b - now.j);
+}
+
+abbrev pub class-by_halves-size : RefValue (List (ℕ × ℕ)) → ℕ
+class-by_halves-size a = length a.now
+
+abbrev pub class-negate_walk {𝓁} : class-negate_walk-given {𝓁, _}
+class-negate_walk = record {
+  loop-b = λ now. (now.out ++ diff now.unicode (opt now.cur) now.b-iterator
+      ≡ diff now.unicode (full now.unicode) now.a.now)
+    × (canon now.b-iterator ≡ true);
+}
+
+abbrev pub class-diff_walk {𝓁} : class-diff_walk-given {𝓁, _}
+class-diff_walk = record {
+  loop-x = λ now. (now.out ++ diff now.unicode now.x-iterator (drop now.j now.b.now)
+      ≡ diff now.unicode now.a.now now.b.now)
+    × (canon now.x-iterator ≡ true) × (canon (drop now.j now.b.now) ≡ true);
+  loop-j = λ now. (now.out ++ diff now.unicode (now.x ∷ now.x-iterator) (drop now.j now.b.now)
+      ≡ diff now.unicode now.a.now now.b.now)
+    × (canon (now.x ∷ now.x-iterator) ≡ true) × (canon (drop now.j now.b.now) ≡ true);
+  loop-j-measure = λ now. length now.b - now.j;
+  loop-k = λ now. (now.out ++ diff now.unicode (opt now.cur) (drop now.k now.b.now)
+        ++ diff now.unicode now.x-iterator (drop now.j now.b.now)
+      ≡ diff now.unicode now.a.now now.b.now)
+    × (canon now.x-iterator ≡ true) × (canon (drop now.j now.b.now) ≡ true) × (canon (drop now.k now.b.now) ≡ true);
+  loop-k-measure = λ now. length now.b - now.k;
+}
+
+abbrev pub class-is_canon {𝓁} : class-is_canon-given {𝓁, _}
+class-is_canon = record {
+  loop-x = λ now. (now.ok && canon_from now.prev now.x-iterator) ≡ canon_from None now.a.now;
+}
+
+abbrev pub class-sort_and_join {𝓁} : class-sort_and_join-given {𝓁, _}
+class-sort_and_join = record {
+  loop-x = λ now. sort_from now.sorted now.x-iterator ≡ sort_from [] now.a.now;
+  loop-x-2 = λ now. now.out ++ merge_from now.cur now.x-iterator ≡ merge_from None (sort_from [] now.a.now);
+}
+
+abbrev pub class-union {𝓁} : class-union-given {𝓁, _}
+class-union = record {
+  loop-y = λ now. now.all ++ now.y-iterator ≡ now.a.now ++ now.b.now;
+}

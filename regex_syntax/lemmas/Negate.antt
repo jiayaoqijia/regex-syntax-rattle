@@ -1,0 +1,149 @@
+-- Copyright 2026 The regex-syntax-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The negation of a class in the canonical form by one walk: a part below a range of the class stays as it is.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, max, min, not, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.regex_syntax.specs use clear, opt, above, canon, canon_from, diff, minus, minus_all, next, prev, sat
+from std.List use append-nil, append_assoc
+from RattleGenerated.Prelude use drop, length
+from native.List use drop_of_length-le, get_elem?
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.regex_syntax.specs.Lemmas.Classes use Ordered
+from Rattle.regex_syntax.specs.Lemmas.Canon use canon_tail_c
+from Rattle.regex_syntax.specs.Lemmas.Union use canon_parts
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub above_mono : (m k : ℕ) (ys : List (ℕ × ℕ)) → above m ys ≡ true → k ≤ m → above k ys ≡ true
+above_mono m k [] _ _ = refl
+above_mono m k (y ∷ r) h l = grind (h, l, above_mono m k r (grind (h)) l)
+
+-- After a range of a class in the canonical form, the ranges start after it ends.
+pub above_from : (p : ℕ × ℕ) (xs : List (ℕ × ℕ)) → canon_from (Some p) xs ≡ true → above p.1 xs ≡ true
+above_from p [] _ = refl
+above_from p (z ∷ r) k =
+    let gap : p.1 < z.0 = grind (k) in
+    let oz : z.0 ≤ z.1 = grind (k) in
+    let rest : canon_from (Some z) r ≡ true = grind (k) in
+    let later : above p.1 r ≡ true = above_mono z.1 p.1 r (above_from z r rest) (omega only (gap, oz)) in
+    grind (gap, later)
+
+-- A range that starts and ends before each range of `bs` stays as it is.
+pub diff_head : (u : Bool) (lo : ℕ × ℕ) (t bs : List (ℕ × ℕ)) → above lo.0 bs ≡ true → above lo.1 bs ≡ true
+    → diff u (lo ∷ t) bs ≡ lo ∷ diff u t bs
+diff_head u lo t [] _ _ = refl
+diff_head u lo t (b ∷ bs) h0 h1 =
+    let same : minus u lo b ≡ [ lo ] = grind (h0, h1) in
+    rw same (diff_head u lo (minus_all u t b) bs (grind (h0)) (grind (h1)))
+
+pub prev_le : (u : Bool) (c : ℕ) → prev u c ≤ c
+prev_le u c = grind
+
+-- ---- What `b` leaves of the range being cut
+
+pub cut_gone : (u : Bool) (r b : ℕ × ℕ) → b.0 ≤ r.0 → r.1 ≤ b.1 → minus_all u [ r ] b ≡ []
+cut_gone u r b h0 h1 = let t : (leb b.0 r.0 && leb r.1 b.1) ≡ true = grind (h0, h1) in rw t refl
+
+pub cut_kept : (u : Bool) (r b : ℕ × ℕ) → (leb b.0 r.0 && leb r.1 b.1) ≡ false → min r.1 b.1 < max r.0 b.0
+    → minus_all u [ r ] b ≡ [ r ]
+cut_kept u r b n h = let t : ltb (min r.1 b.1) (max r.0 b.0) ≡ true = grind (h) in rw (n, t) refl
+
+pub cut_parts : (u : Bool) (r b : ℕ × ℕ) → (leb b.0 r.0 && leb r.1 b.1) ≡ false → max r.0 b.0 ≤ min r.1 b.1
+    → minus_all u [ r ] b ≡ (cond (ltb r.0 b.0) [ (r.0, prev u b.0) ] [] ++ cond (ltb b.1 r.1) [ (next u b.1, r.1) ] [])
+cut_parts u r b n h =
+    let t : ltb (min r.1 b.1) (max r.0 b.0) ≡ false = grind (h) in
+    rw (n, t) (append-nil _)
+
+-- The part below `b` is written out: it stays as it is.
+pub cut_below : (u : Bool) (out t bs : List (ℕ × ℕ)) (r b : ℕ × ℕ) → r.0 < b.0 → b.0 ≤ b.1 → above b.1 bs ≡ true
+    → (out ++ [ (r.0, prev u b.0) ]) ++ diff u t bs ≡ out ++ diff u ((r.0, prev u b.0) ∷ t) bs
+cut_below u out t bs r b h hb a =
+    let lo : ℕ × ℕ = (r.0, prev u b.0) in
+    let a0 : above lo.0 bs ≡ true = above_mono b.1 lo.0 bs a (omega only (h, hb)) in
+    let a1 : above lo.1 bs ≡ true = above_mono b.1 lo.1 bs a (omega only (prev_le u b.0, hb)) in
+    append_assoc out [ lo ] (diff u t bs) ∙ ap (λ l. out ++ l) (sym (diff_head u lo t bs a0 a1))
+
+-- `b` cuts the range: the part below it, if any, is written out, and the part above it, if any, is left to cut.
+pub cut_split : (u : Bool) (out0 out1 : List (ℕ × ℕ)) (r b : ℕ × ℕ) (res : Option (ℕ × ℕ)) (bs : List (ℕ × ℕ))
+    → (leb b.0 r.0 && leb r.1 b.1) ≡ false → max r.0 b.0 ≤ min r.1 b.1 → b.0 ≤ b.1 → above b.1 bs ≡ true
+    → ((r.0 < b.0) × (out1 ≡ out0 ++ [ (r.0, prev u b.0) ])) ⊎ ((b.0 ≤ r.0) × (out1 ≡ out0))
+    → ((b.1 < r.1) × (res ≡ Some (next u b.1, r.1))) ⊎ ((r.1 ≤ b.1) × (res ≡ None))
+    → out1 ++ diff u (opt res) bs ≡ out0 ++ diff u (minus_all u [ r ] b) bs
+cut_split u out0 out1 r b res bs n h hb a (inl p) (inl q) =
+    let t0 : ltb r.0 b.0 ≡ true = grind (p.0) in
+    let t1 : ltb b.1 r.1 ≡ true = grind (q.0) in
+    rw (cut_parts u r b n h, t0, t1, p.1, q.1) (cut_below u out0 [ (next u b.1, r.1) ] bs r b p.0 hb a)
+cut_split u out0 out1 r b res bs n h hb a (inl p) (inr q) =
+    let t0 : ltb r.0 b.0 ≡ true = grind (p.0) in
+    let t1 : ltb b.1 r.1 ≡ false = grind (q.0) in
+    rw (cut_parts u r b n h, t0, t1, p.1, q.1) (cut_below u out0 [] bs r b p.0 hb a)
+cut_split u out0 out1 r b res bs n h hb a (inr p) (inl q) =
+    let t0 : ltb r.0 b.0 ≡ false = grind (p.0) in
+    let t1 : ltb b.1 r.1 ≡ true = grind (q.0) in
+    rw (cut_parts u r b n h, t0, t1, p.1, q.1) refl
+cut_split u out0 out1 r b res bs n h hb a (inr p) (inr q) =
+    let t0 : ltb r.0 b.0 ≡ false = grind (p.0) in
+    let t1 : ltb b.1 r.1 ≡ false = grind (q.0) in
+    rw (cut_parts u r b n h, t0, t1, p.1, q.1) refl
+
+-- ---- The difference of two classes in the canonical form, by one walk over both
+
+pub minus_all_append : (u : Bool) (s t : List (ℕ × ℕ)) (b : ℕ × ℕ)
+    → minus_all u (s ++ t) b ≡ minus_all u s b ++ minus_all u t b
+minus_all_append u [] t b = refl
+minus_all_append u (x ∷ s) t b =
+    rw (minus_all_append u s t b) (sym (append_assoc (minus u x b) (minus_all u s b) (minus_all u t b)))
+
+-- Each range of `a` is cut apart from the others.
+pub diff_append : (u : Bool) (s t bs : List (ℕ × ℕ)) → diff u (s ++ t) bs ≡ diff u s bs ++ diff u t bs
+diff_append u s t [] = refl
+diff_append u s t (b ∷ bs) = rw (minus_all_append u s t b) (diff_append u (minus_all u s b) (minus_all u t b) bs)
+
+pub diff_nil : (u : Bool) (bs : List (ℕ × ℕ)) → diff u [] bs ≡ []
+diff_nil u [] = refl
+diff_nil u (b ∷ bs) = diff_nil u bs
+
+-- A range of `b` that ends before each range starts takes nothing.
+pub minus_all_above : (u : Bool) (y : ℕ × ℕ) (zs : List (ℕ × ℕ)) → above y.1 zs ≡ true → Ordered zs
+    → minus_all u zs y ≡ zs
+unfolding Ordered
+minus_all_above u y [] _ _ = refl
+minus_all_above u y (z ∷ zs) a o =
+    let same : minus u z y ≡ [ z ] = grind (a, o.0) in
+    rw same (ap (λ l. z ∷ l) (minus_all_above u y zs (grind (a)) o.1))
+
+pub skip_low : (u : Bool) (x : ℕ × ℕ) (rest bs : List (ℕ × ℕ)) (y : ℕ × ℕ) → canon (x ∷ rest) ≡ true → y.1 < x.0
+    → diff u (x ∷ rest) (y ∷ bs) ≡ diff u (x ∷ rest) bs
+skip_low u x rest bs y k h =
+    let ox : x.0 ≤ x.1 = grind (k) in
+    let kx : canon_from (Some x) rest ≡ true = grind (k) in
+    let ar : above y.1 rest ≡ true = above_mono x.1 y.1 rest (above_from x rest kx) (omega only (h, ox)) in
+    let o : Ordered (x ∷ rest) = (canon_parts (x ∷ rest) k).1 in
+    rw (minus_all_above u y (x ∷ rest) (grind (h, ar)) o) refl
+
+-- What the range of `b` at `k` gives the walk, from a class in the canonical form.
+pub canon_at : (b : List (ℕ × ℕ)) (k : ℕ) (y : ℕ × ℕ) → canon (drop k b) ≡ true → get_elem? b k ≡ Some y
+    → (y.0 ≤ y.1) × (above y.1 (drop (k + 1) b) ≡ true) × (canon (drop (k + 1) b) ≡ true)
+canon_at b k y kb hy =
+    let k2 : canon (y ∷ drop (k + 1) b) ≡ true = rw (drop_next b k hy) at kb in
+    let ky : canon_from (Some y) (drop (k + 1) b) ≡ true = grind (k2) in
+    (grind (k2), above_from y (drop (k + 1) b) ky, canon_tail_c y (drop (k + 1) b) ky)
+
+-- The walk stops: no range of `b` from `k` on cuts the range left.
+pub cut_done : (u : Bool) (cur : Option (ℕ × ℕ)) (b : List (ℕ × ℕ)) (k : ℕ) → canon (drop k b) ≡ true
+    → ((length b ≤ k) ⊎ ((y : ℕ × ℕ) × (get_elem? b k ≡ Some y) × (clear cur y ≡ true)))
+    → diff u (opt cur) (drop k b) ≡ opt cur
+cut_done u None b k _ _ = diff_nil u (drop k b)
+cut_done u (Some r) b k _ (inl h) = rw (drop_of_length-le b h) refl
+cut_done u (Some r) b k kb (inr p) =
+    let at : (p.0.0 ≤ p.0.1) × (above p.0.1 (drop (k + 1) b) ≡ true) × (canon (drop (k + 1) b) ≡ true) =
+        canon_at b k p.0 kb p.1 in
+    let a0 : above r.0 (drop k b) ≡ true =
+        rw (drop_next b k p.1) (grind (p.2, above_mono p.0.1 r.0 (drop (k + 1) b) at.1 (grind (p.2, at.0)))) in
+    let a1 : above r.1 (drop k b) ≡ true =
+        rw (drop_next b k p.1) (grind (p.2, above_mono p.0.1 r.1 (drop (k + 1) b) at.1 (grind (p.2, at.0)))) in
+    diff_head u r [] (drop k b) a0 a1 ∙ ap (λ l. r ∷ l) (diff_nil u (drop k b))

@@ -1,0 +1,197 @@
+-- Copyright 2026 The regex-syntax-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The union of two classes in the canonical form by one walk over both, and the canonical form by halves: what they
+-- give is in the canonical form, with the right members, so it is what `canonical` gives.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, max, min, not, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use drop, length, take
+from Rattle.regex_syntax.specs use
+    before, canon, canon_from, canonical, fits, in_range, member, merge_from, mrg, mrg1, sat
+from Rattle.regex_syntax.specs.Lemmas.Classes use
+    Ordered, member_append, member_canonical, member_merge_from, member_union, ordered_append
+from Rattle.regex_syntax.specs.Lemmas.Canon use
+    Bounded, SortedFrom, canon_canonical, canon_ext, canon_joined
+from native.List use drop_of_length-le, get_elem?, take-append-drop
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- ---- What a class in the canonical form is made of
+
+pub canon_parts_from : (p : ℕ × ℕ) (xs : List (ℕ × ℕ)) → p.0 ≤ p.1 → canon_from (Some p) xs ≡ true
+    → SortedFrom p.0 xs × Ordered xs × Bounded xs
+unfolding SortedFrom Ordered Bounded
+canon_parts_from p [] _ _ = (tt, tt, tt)
+canon_parts_from p (x ∷ xs) h k =
+    let ox : x.0 ≤ x.1 = grind (k) in
+    let rest : canon_from (Some x) xs ≡ true = grind (k) in
+    let r : SortedFrom x.0 xs × Ordered xs × Bounded xs = canon_parts_from x xs ox rest in
+    ((grind (k, h), r.0), (ox, r.1), (grind (k), r.2))
+
+pub canon_parts : (xs : List (ℕ × ℕ)) → canon xs ≡ true → SortedFrom 0 xs × Ordered xs × Bounded xs
+unfolding SortedFrom Ordered Bounded
+canon_parts [] _ = (tt, tt, tt)
+canon_parts (x ∷ xs) k =
+    let ox : x.0 ≤ x.1 = grind (k) in
+    let rest : canon_from (Some x) xs ≡ true = grind (k) in
+    let r : SortedFrom x.0 xs × Ordered xs × Bounded xs = canon_parts_from x xs ox rest in
+    ((omega, r.0), (ox, r.1), (grind (k), r.2))
+
+pub fits_parts : (xs : List (ℕ × ℕ)) → fits xs ≡ true → Ordered xs × Bounded xs
+unfolding Ordered Bounded
+fits_parts [] _ = (tt, tt)
+fits_parts (x ∷ xs) k =
+    let r : Ordered xs × Bounded xs = fits_parts xs (grind (k)) in
+    ((grind (k), r.0), (grind (k), r.1))
+
+pub bounded_append : (xs ys : List (ℕ × ℕ)) → Bounded xs → Bounded ys → Bounded (xs ++ ys)
+unfolding Bounded
+bounded_append [] ys _ b = b
+bounded_append (x ∷ xs) ys a b = (a.0, bounded_append xs ys a.1 b)
+
+pub fits_append : (xs ys : List (ℕ × ℕ)) → fits (xs ++ ys) ≡ (fits xs && fits ys)
+fits_append [] ys = refl
+fits_append (x ∷ xs) ys = grind (fits_append xs ys)
+
+pub fits_take : (m : ℕ) (xs : List (ℕ × ℕ)) → fits xs ≡ true → fits (take m xs) ≡ true
+fits_take m xs k = grind (fits_append (take m xs) (drop m xs), take-append-drop m xs, k)
+
+pub fits_drop : (m : ℕ) (xs : List (ℕ × ℕ)) → fits xs ≡ true → fits (drop m xs) ≡ true
+fits_drop m xs k = grind (fits_append (take m xs) (drop m xs), take-append-drop m xs, k)
+
+pub member_halves : (m : ℕ) (xs : List (ℕ × ℕ)) (c : ℕ)
+    → (member (take m xs) c || member (drop m xs) c) ≡ member xs c
+member_halves m xs c = sym (member_append (take m xs) (drop m xs) c) ∙ ap (λ l. member l c) (take-append-drop m xs)
+
+-- ---- The merge keeps the ranges, in order
+
+pub sorted_mrg1 : (m : ℕ) (x : ℕ × ℕ) (xs ys : List (ℕ × ℕ))
+    → ((k : ℕ) (zs : List (ℕ × ℕ)) → SortedFrom k xs → SortedFrom k zs → SortedFrom k (mrg xs zs))
+    → m ≤ x.0 → SortedFrom x.0 xs → SortedFrom m ys → SortedFrom m (mrg1 x (mrg xs) ys)
+unfolding SortedFrom
+sorted_mrg1 m x xs [] ih h sx _ = (h, ih x.0 [] sx tt)
+sorted_mrg1 m x xs (y ∷ ys) ih h sx sy = go (before y x) refl (sorted_mrg1 y.0 x xs ys ih)
+  where
+    go : (t : Bool) → before y x ≡ t
+        → (y.0 ≤ x.0 → SortedFrom x.0 xs → SortedFrom y.0 ys → SortedFrom y.0 (mrg1 x (mrg xs) ys))
+        → SortedFrom m (mrg1 x (mrg xs) (y ∷ ys))
+    go true e r = rw e (sy.0, r (grind (e)) sx sy.1)
+    go false e _ = rw e (h, ih x.0 (y ∷ ys) sx (grind (e), sy.1))
+
+pub sorted_mrg : (m : ℕ) (a b : List (ℕ × ℕ)) → SortedFrom m a → SortedFrom m b → SortedFrom m (mrg a b)
+unfolding SortedFrom
+sorted_mrg m [] b _ sb = sb
+sorted_mrg m (x ∷ xs) b sa sb = sorted_mrg1 m x xs b (λ k zs. sorted_mrg k xs zs) sa.0 sa.1 sb
+
+pub ordered_mrg1 : (x : ℕ × ℕ) (xs ys : List (ℕ × ℕ)) → ((zs : List (ℕ × ℕ)) → Ordered zs → Ordered (mrg xs zs))
+    → x.0 ≤ x.1 → Ordered ys → Ordered (mrg1 x (mrg xs) ys)
+unfolding Ordered
+ordered_mrg1 x xs [] ih h _ = (h, ih [] tt)
+ordered_mrg1 x xs (y ∷ ys) ih h oy = go (before y x) refl (ordered_mrg1 x xs ys ih h oy.1)
+  where
+    go : (t : Bool) → before y x ≡ t → Ordered (mrg1 x (mrg xs) ys) → Ordered (mrg1 x (mrg xs) (y ∷ ys))
+    go true e r = rw e (oy.0, r)
+    go false e _ = rw e (h, ih (y ∷ ys) oy)
+
+pub ordered_mrg : (a b : List (ℕ × ℕ)) → Ordered a → Ordered b → Ordered (mrg a b)
+unfolding Ordered
+ordered_mrg [] b _ ob = ob
+ordered_mrg (x ∷ xs) b oa ob = ordered_mrg1 x xs b (λ zs oz. ordered_mrg xs zs oa.1 oz) oa.0 ob
+
+pub bounded_mrg1 : (x : ℕ × ℕ) (xs ys : List (ℕ × ℕ)) → ((zs : List (ℕ × ℕ)) → Bounded zs → Bounded (mrg xs zs))
+    → x.1 ≤ 4294967295 → Bounded ys → Bounded (mrg1 x (mrg xs) ys)
+unfolding Bounded
+bounded_mrg1 x xs [] ih h _ = (h, ih [] tt)
+bounded_mrg1 x xs (y ∷ ys) ih h oy = go (before y x) refl (bounded_mrg1 x xs ys ih h oy.1)
+  where
+    go : (t : Bool) → before y x ≡ t → Bounded (mrg1 x (mrg xs) ys) → Bounded (mrg1 x (mrg xs) (y ∷ ys))
+    go true e r = rw e (oy.0, r)
+    go false e _ = rw e (h, ih (y ∷ ys) oy)
+
+pub bounded_mrg : (a b : List (ℕ × ℕ)) → Bounded a → Bounded b → Bounded (mrg a b)
+unfolding Bounded
+bounded_mrg [] b _ ob = ob
+bounded_mrg (x ∷ xs) b oa ob = bounded_mrg1 x xs b (λ zs oz. bounded_mrg xs zs oa.1 oz) oa.0 ob
+
+pub member_mrg1 : (c : ℕ) (x : ℕ × ℕ) (xs ys : List (ℕ × ℕ))
+    → ((zs : List (ℕ × ℕ)) → member (mrg xs zs) c ≡ (member xs c || member zs c))
+    → member (mrg1 x (mrg xs) ys) c ≡ ((in_range x c || member xs c) || member ys c)
+member_mrg1 c x xs [] ih = grind (ih [])
+member_mrg1 c x xs (y ∷ ys) ih = go (before y x) refl (member_mrg1 c x xs ys ih)
+  where
+    go : (t : Bool) → before y x ≡ t
+        → member (mrg1 x (mrg xs) ys) c ≡ ((in_range x c || member xs c) || member ys c)
+        → member (mrg1 x (mrg xs) (y ∷ ys)) c ≡ ((in_range x c || member xs c) || member (y ∷ ys) c)
+    go true e r = rw e (grind (r))
+    go false e _ = rw e (grind (ih (y ∷ ys)))
+
+pub member_mrg : (c : ℕ) (a b : List (ℕ × ℕ)) → member (mrg a b) c ≡ (member a c || member b c)
+member_mrg c [] b = refl
+member_mrg c (x ∷ xs) b = member_mrg1 c x xs b (λ zs. member_mrg c xs zs)
+
+-- ---- The union by one walk, and the canonical form by halves
+
+pub union_canon : (a b : List (ℕ × ℕ)) → canon a ≡ true → canon b ≡ true → canon (merge_from None (mrg a b)) ≡ true
+union_canon a b ka kb =
+    let pa : SortedFrom 0 a × Ordered a × Bounded a = canon_parts a ka in
+    let pb : SortedFrom 0 b × Ordered b × Bounded b = canon_parts b kb in
+    canon_joined (mrg a b) (sorted_mrg 0 a b pa.0 pb.0) (ordered_mrg a b pa.1 pb.1) (bounded_mrg a b pa.2 pb.2)
+
+pub member_joined : (a b : List (ℕ × ℕ)) (c : ℕ) → Ordered a → Ordered b
+    → member (merge_from None (mrg a b)) c ≡ (member a c || member b c)
+member_joined a b c oa ob =
+    member_merge_from None (mrg a b) c tt (ordered_mrg a b oa ob) ∙ grind (member_mrg c a b)
+
+-- The walk gives what `canonical` gives of the two together.
+pub union_walk : (a b : List (ℕ × ℕ)) → canon a ≡ true → canon b ≡ true
+    → merge_from None (mrg a b) ≡ canonical (a ++ b)
+union_walk a b ka kb =
+    let pa : SortedFrom 0 a × Ordered a × Bounded a = canon_parts a ka in
+    let pb : SortedFrom 0 b × Ordered b × Bounded b = canon_parts b kb in
+    canon_ext (merge_from None (mrg a b)) (canonical (a ++ b)) (union_canon a b ka kb)
+        (canon_canonical (a ++ b) (ordered_append a b pa.1 pb.1) (bounded_append a b pa.2 pb.2))
+        (λ c. member_joined a b c pa.1 pb.1 ∙ sym (member_union a b c pa.1 pb.1))
+
+-- A class in the canonical form with the members of `a` is what `canonical` gives of `a`.
+pub canon_same : (a r : List (ℕ × ℕ)) → fits a ≡ true → canon r ≡ true → ((c : ℕ) → member r c ≡ member a c)
+    → r ≡ canonical a
+canon_same a r fa kr h =
+    let pa : Ordered a × Bounded a = fits_parts a fa in
+    canon_ext r (canonical a) kr (canon_canonical a pa.0 pa.1) (λ c. h c ∙ sym (member_canonical a c pa.0))
+
+pub canon_small : (xs : List (ℕ × ℕ)) → length xs ≤ 1 → fits xs ≡ true → canon xs ≡ true
+canon_small [] _ _ = refl
+canon_small (x ∷ []) _ k = grind (k)
+canon_small (x ∷ y ∷ r) h _ = absurd (omega only (h))
+
+-- ---- The steps of the merge, as the walk takes them
+
+pub mrg_nil_r : (xs : List (ℕ × ℕ)) → mrg xs [] ≡ xs
+mrg_nil_r [] = refl
+mrg_nil_r (x ∷ xs) = ap (λ l. x ∷ l) (mrg_nil_r xs)
+
+pub mrg_end : (a b : List (ℕ × ℕ)) (i j : ℕ) → length a ≤ i → length b ≤ j → mrg (drop i a) (drop j b) ≡ []
+mrg_end a b i j ha hb = rw (drop_of_length-le a ha, drop_of_length-le b hb) refl
+
+-- `b` is used up: the next range is of `a`.
+pub mrg_rest_a : (a b : List (ℕ × ℕ)) (i j : ℕ) (x : ℕ × ℕ) → length b ≤ j → get_elem? a i ≡ Some x
+    → mrg (drop i a) (drop j b) ≡ x ∷ mrg (drop (i + 1) a) (drop j b)
+mrg_rest_a a b i j x hb ha = rw (drop_of_length-le b hb, drop_next a i ha) refl
+
+-- `a` is used up: the next range is of `b`.
+pub mrg_rest_b : (a b : List (ℕ × ℕ)) (i j : ℕ) (y : ℕ × ℕ) → length a ≤ i → get_elem? b j ≡ Some y
+    → mrg (drop i a) (drop j b) ≡ y ∷ mrg (drop i a) (drop (j + 1) b)
+mrg_rest_b a b i j y ha hb = rw (drop_of_length-le a ha, drop_next b j hb) refl
+
+-- The range of `b` comes first.
+pub mrg_take_b : (a b : List (ℕ × ℕ)) (i j : ℕ) (x y : ℕ × ℕ) → get_elem? a i ≡ Some x → get_elem? b j ≡ Some y
+    → before y x ≡ true → mrg (drop i a) (drop j b) ≡ y ∷ mrg (drop i a) (drop (j + 1) b)
+mrg_take_b a b i j x y ha hb t = rw (drop_next a i ha, drop_next b j hb, t) refl
+
+-- The range of `a` comes first.
+pub mrg_take_a : (a b : List (ℕ × ℕ)) (i j : ℕ) (x y : ℕ × ℕ) → get_elem? a i ≡ Some x → get_elem? b j ≡ Some y
+    → before y x ≡ false → mrg (drop i a) (drop j b) ≡ x ∷ mrg (drop (i + 1) a) (drop j b)
+mrg_take_a a b i j x y ha hb t = rw (drop_next a i ha, drop_next b j hb, t) (rw (sym (drop_next b j hb)) refl)

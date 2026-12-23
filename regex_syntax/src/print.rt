@@ -1,0 +1,406 @@
+// Copyright 2026 The regex-syntax-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The printer of the crate's `hir::print`, which writes a `Hir` as a pattern that parses back to it, and a plain
+//! dump of the nodes for the tests. Both walk the tree with a stack, as the crate's visitor does. Tested against the
+//! crate, not proved.
+
+use super::hir::Hir;
+use super::hir::Kind;
+use super::hir::push_utf8;
+
+/// The characters that the crate escapes: `\.+*?()|[]{}^$#&-~`.
+pub fn is_meta(c: u32) -> bool {
+    c == 0x5C || c == 0x2E || c == 0x2B || c == 0x2A || c == 0x3F || c == 0x28 || c == 0x29 || c == 0x7C
+        || c == 0x5B || c == 0x5D || c == 0x7B || c == 0x7D || c == 0x5E || c == 0x24 || c == 0x23 || c == 0x26
+        || c == 0x2D || c == 0x7E
+}
+
+fn put(out: &mut Vec<u8>, s: &[u8]) {
+    for &b in s {
+        out.push(b);
+    }
+}
+
+fn put_char(out: &mut Vec<u8>, c: u32) {
+    if is_meta(c) {
+        out.push(0x5C);
+    }
+    push_utf8(out, c);
+}
+
+/// A number in decimal.
+pub fn put_decimal(out: &mut Vec<u8>, n: u32) {
+    let mut digits: Vec<u8> = Vec::new();
+    let mut v = n;
+    for _k in 0..10 {
+        digits.push((0x30 + v % 10) as u8);
+        v = v / 10;
+        if v == 0 {
+            break;
+        }
+    }
+    let n = digits.len();
+    for k in 0..n {
+        if let Some(&d) = digits.get(n - 1 - k) {
+            out.push(d);
+        }
+    }
+}
+
+fn hex_digit(v: u32) -> u8 {
+    if v < 10 { (0x30 + v) as u8 } else { (0x41 + (v & 0x0F) - 10) as u8 }
+}
+
+fn put_hex2(out: &mut Vec<u8>, b: u32) {
+    out.push(hex_digit((b >> 4) & 0x0F));
+    out.push(hex_digit(b & 0x0F));
+}
+
+/// A number in hexadecimal, without leading zeros.
+fn put_hex(out: &mut Vec<u8>, n: u32) {
+    let mut digits: Vec<u8> = Vec::new();
+    let mut v = n;
+    for _k in 0..8 {
+        digits.push(hex_digit(v & 0x0F));
+        v = v >> 4;
+        if v == 0 {
+            break;
+        }
+    }
+    let n = digits.len();
+    for k in 0..n {
+        if let Some(&d) = digits.get(n - 1 - k) {
+            out.push(d);
+        }
+    }
+}
+
+fn plain_byte(b: u32) -> bool {
+    b <= 0x7F && !(b < 0x20 || b == 0x7F) && !(b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0C || b == 0x0D)
+}
+
+/// The code points of bytes in UTF-8, if they are UTF-8.
+pub fn decode(bytes: &[u8]) -> Option<Vec<u32>> {
+    let mut out: Vec<u32> = Vec::new();
+    let n = bytes.len();
+    let mut i: usize = 0;
+    for _k in 0..n {
+        if i >= n {
+            break;
+        }
+        let b0 = match bytes.get(i) {
+            Some(&b) => b as u32,
+            None => 0,
+        };
+        let len: usize = if b0 < 0x80 { 1 } else if b0 < 0xC2 { 0 } else if b0 < 0xE0 { 2 } else if b0 < 0xF0 { 3 }
+            else if b0 < 0xF5 { 4 } else { 0 };
+        if len == 0 || n - i < len {
+            return None;
+        }
+        let mut piece: Vec<u8> = Vec::new();
+        for j in 0..len {
+            if let Some(&b) = bytes.get(i + j) {
+                piece.push(b);
+            }
+        }
+        match super::hir::one_char(piece.as_slice()) {
+            Some(c) => out.push(c),
+            None => return None,
+        }
+        i = i + len;
+    }
+    Some(out)
+}
+
+fn look_text(out: &mut Vec<u8>, k: u8) {
+    let s: &[u8] = match k {
+        0 => b"\\A",
+        1 => b"\\z",
+        2 => b"(?m:^)",
+        3 => b"(?m:$)",
+        4 => b"(?mR:^)",
+        5 => b"(?mR:$)",
+        6 => b"(?-u:\\b)",
+        7 => b"(?-u:\\B)",
+        8 => b"\\b",
+        9 => b"\\B",
+        10 => b"(?-u:\\b{start})",
+        11 => b"(?-u:\\b{end})",
+        12 => b"\\b{start}",
+        13 => b"\\b{end}",
+        14 => b"(?-u:\\b{start-half})",
+        15 => b"(?-u:\\b{end-half})",
+        16 => b"\\b{start-half}",
+        _ => b"\\b{end-half}",
+    };
+    put(out, s);
+}
+
+/// What the printer writes before the parts of a node.
+fn pre(h: &Hir, i: usize, out: &mut Vec<u8>) {
+    match h.nodes.get(i) {
+        Some(Kind::Empty) => put(out, b"(?:)"),
+        Some(Kind::Literal(bytes)) => match decode(bytes.as_slice()) {
+            Some(chars) => {
+                if chars.len() > 1 {
+                    put(out, b"(?:");
+                }
+                for &c in chars.as_slice() {
+                    put_char(out, c);
+                }
+                if chars.len() > 1 {
+                    put(out, b")");
+                }
+            }
+            None => {
+                if bytes.len() > 1 {
+                    put(out, b"(?:");
+                }
+                for &b in bytes.as_slice() {
+                    let v = b as u32;
+                    if plain_byte(v) {
+                        put_char(out, v);
+                    } else {
+                        put(out, b"(?-u:\\x");
+                        put_hex2(out, v);
+                        put(out, b")");
+                    }
+                }
+                if bytes.len() > 1 {
+                    put(out, b")");
+                }
+            }
+        },
+        Some(Kind::Class(unicode, ranges)) => {
+            if ranges.len() == 0 {
+                put(out, b"[a&&b]");
+                return;
+            }
+            if *unicode {
+                put(out, b"[");
+            } else {
+                put(out, b"(?-u:[");
+            }
+            for &(a, b) in ranges.as_slice() {
+                class_end(out, a, *unicode);
+                if a != b {
+                    if a < b && a + 1 != b {
+                        put(out, b"-");
+                    }
+                    class_end(out, b, *unicode);
+                }
+            }
+            if *unicode {
+                put(out, b"]");
+            } else {
+                put(out, b"])");
+            }
+        }
+        Some(Kind::Look(k)) => look_text(out, *k),
+        Some(Kind::Capture(_, name, _)) => {
+            put(out, b"(");
+            if let Some(n) = name {
+                put(out, b"?P<");
+                put(out, n.as_slice());
+                put(out, b">");
+            }
+        }
+        Some(Kind::Concat(_)) => put(out, b"(?:"),
+        Some(Kind::Alternation(_)) => put(out, b"(?:"),
+        _ => {}
+    }
+}
+
+fn class_end(out: &mut Vec<u8>, c: u32, unicode: bool) {
+    if unicode {
+        put_char(out, c);
+    } else if plain_byte(c) {
+        put_char(out, c);
+    } else {
+        put(out, b"\\x");
+        put_hex2(out, c);
+    }
+}
+
+/// What the printer writes after the parts of a node.
+fn post(h: &Hir, i: usize, out: &mut Vec<u8>) {
+    match h.nodes.get(i) {
+        Some(Kind::Repetition(min, max, greedy, _)) => {
+            let m = *min;
+            match *max {
+                Some(1) if m == 0 => put(out, b"?"),
+                None if m == 0 => put(out, b"*"),
+                None if m == 1 => put(out, b"+"),
+                Some(1) if m == 1 => return,
+                None => {
+                    put(out, b"{");
+                    put_decimal(out, m);
+                    put(out, b",}");
+                }
+                Some(n) => {
+                    put(out, b"{");
+                    put_decimal(out, m);
+                    if n != m {
+                        put(out, b",");
+                        put_decimal(out, n);
+                    }
+                    put(out, b"}");
+                    if n == m {
+                        return;
+                    }
+                }
+            }
+            if !*greedy {
+                put(out, b"?");
+            }
+        }
+        Some(Kind::Capture(_, _, _)) => put(out, b")"),
+        Some(Kind::Concat(_)) => put(out, b")"),
+        Some(Kind::Alternation(_)) => put(out, b")"),
+        _ => {}
+    }
+}
+
+/// The parts of a node, in order.
+fn kids(h: &Hir, i: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    match h.nodes.get(i) {
+        Some(Kind::Repetition(_, _, _, s)) => out.push(*s),
+        Some(Kind::Capture(_, _, s)) => out.push(*s),
+        Some(Kind::Concat(xs)) => {
+            for &x in xs.as_slice() {
+                out.push(x);
+            }
+        }
+        Some(Kind::Alternation(xs)) => {
+            for &x in xs.as_slice() {
+                out.push(x);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// What a dump writes before the parts of a node.
+fn dump_pre(h: &Hir, i: usize, out: &mut Vec<u8>) {
+    match h.nodes.get(i) {
+        Some(Kind::Empty) => put(out, b"E"),
+        Some(Kind::Literal(bytes)) => {
+            put(out, b"L");
+            for &b in bytes.as_slice() {
+                put_hex2(out, b as u32);
+            }
+        }
+        Some(Kind::Class(unicode, ranges)) => {
+            put(out, if *unicode { b"U{" } else { b"B{" });
+            let mut first = true;
+            for &(a, b) in ranges.as_slice() {
+                if !first {
+                    put(out, b",");
+                }
+                first = false;
+                put_hex(out, a);
+                put(out, b"-");
+                put_hex(out, b);
+            }
+            put(out, b"}");
+        }
+        Some(Kind::Look(k)) => {
+            put(out, b"K");
+            put_decimal(out, *k as u32);
+        }
+        Some(Kind::Repetition(min, max, greedy, _)) => {
+            put(out, b"R");
+            put_decimal(out, *min);
+            put(out, b",");
+            match *max {
+                Some(n) => put_decimal(out, n),
+                None => put(out, b"*"),
+            }
+            put(out, if *greedy { b",g(" } else { b",l(" });
+        }
+        Some(Kind::Capture(index, name, _)) => {
+            put(out, b"C");
+            put_decimal(out, *index);
+            put(out, b",");
+            match name {
+                Some(n) => {
+                    for &b in n.as_slice() {
+                        put_hex2(out, b as u32);
+                    }
+                }
+                None => put(out, b"-"),
+            }
+            put(out, b"(");
+        }
+        Some(Kind::Concat(_)) => put(out, b"S("),
+        Some(Kind::Alternation(_)) => put(out, b"A("),
+        _ => put(out, b"?"),
+    }
+}
+
+fn dump_post(h: &Hir, i: usize, out: &mut Vec<u8>) {
+    let t = h.tag(i);
+    if t >= 4 && t <= 7 {
+        put(out, b")");
+    }
+}
+
+/// Writes the tree from node `root`: as a pattern if `pattern`, else as a dump. Every node is written before and
+/// after its parts, as the crate's visitor does; there are at most two steps for each node.
+fn walk(h: &Hir, root: usize, pattern: bool) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut nodes: Vec<usize> = Vec::new();
+    let mut done: Vec<usize> = Vec::new();
+    if pattern { pre(h, root, &mut out) } else { dump_pre(h, root, &mut out) }
+    nodes.push(root);
+    done.push(0);
+    let steps = h.nodes.len().saturating_mul(2).saturating_add(2);
+    for _step in 0..steps {
+        let n = match nodes.last() {
+            Some(&n) => n,
+            None => break,
+        };
+        let k = match done.last() {
+            Some(&k) => k,
+            None => 0,
+        };
+        let parts = kids(h, n);
+        if k < parts.len() {
+            if k > 0 && h.tag(n) == 7 {
+                put(&mut out, b"|");
+            }
+            if k > 0 && h.tag(n) == 6 && !pattern {
+                put(&mut out, b" ");
+            }
+            done.pop();
+            done.push(k + 1);
+            let c = match parts.get(k) {
+                Some(&c) => c,
+                None => 0,
+            };
+            if pattern { pre(h, c, &mut out) } else { dump_pre(h, c, &mut out) }
+            nodes.push(c);
+            done.push(0);
+        } else {
+            if pattern { post(h, n, &mut out) } else { dump_post(h, n, &mut out) }
+            nodes.pop();
+            done.pop();
+        }
+    }
+    out
+}
+
+impl Hir {
+    /// The pattern that the crate's printer writes for the expression, as its `Display`.
+    pub fn print(&self) -> Vec<u8> {
+        walk(self, self.root, true)
+    }
+
+    /// The nodes from the top, one letter for each kind, as the tests compare them with the crate's.
+    pub fn dump(&self) -> Vec<u8> {
+        walk(self, self.root, false)
+    }
+}

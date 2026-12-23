@@ -1,0 +1,46 @@
+// Copyright 2026 The regex-syntax-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The syntax of regular expressions, as the Rust crate `regex-syntax` 0.8 reads it: a parser from a pattern to the
+//! crate's high-level form `Hir`, its printer, and classes of code points or bytes with their set operations.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod class;
+pub mod hir;
+pub mod parse;
+pub mod print;
+mod alnum;
+mod tables;
+
+pub use hir::Hir;
+pub use hir::Kind;
+pub use parse::Error;
+
+/// Parses a pattern into a `Hir`, as the crate's `regex_syntax::parse`, with the crate's limit of nesting, 250.
+/// It ends on every pattern; an error says where, at an offset no larger than the pattern.
+pub fn parse(pattern: &str) -> Result<Hir, Error>
+    ensures fits { specs.ErrorFits result (length pattern.now) }
+{
+    parse_bytes(pattern.as_bytes(), parse::NEST_LIMIT)
+}
+
+/// As `parse`, for the bytes of a pattern in UTF-8, with a limit of nesting, as the crate's `ParserBuilder` with
+/// `nest_limit(limit)`.
+pub fn parse_bytes(pattern: &[u8], limit: u32) -> Result<Hir, Error>
+    ensures fits { specs.ErrorFits result (length pattern.now) }
+{
+    match parse::parse_with(pattern, limit) {
+        Ok(h) => Ok(h),
+        Err(e) => {
+            let at = if e.at <= pattern.len() { e.at } else { pattern.len() };
+            Err(Error { kind: e.kind, at: at })
+        }
+    }
+}
+
+/// The pattern that the crate's printer writes for a `Hir`, as its `Display`.
+pub fn to_pattern(h: &Hir) -> Vec<u8> {
+    h.print()
+}

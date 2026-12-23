@@ -1,0 +1,36 @@
+// Copyright 2026 The regex-syntax-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Parses patterns into their `Hir` and prints them back, shows where a refused pattern went wrong, and joins two
+//! classes with a contract that the theorems of the library prove.
+
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.regex_syntax.specs use member };
+ghost { from Rattle.regex_syntax.specs.Lemmas.Classes use member_inter };
+
+/// The members that two classes share: a code point is in the result if and only if it is in both.
+#[total]
+pub fn shared(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)>
+    ensures { (c : ℕ) → member result c ≡ (member a.now c && member b.now c) }
+{
+    regex_syntax::class::intersection(a, b)
+}
+
+#[unconfined]
+fn main() {
+    for pattern in ["a(?P<x>b|c)+d", "(?i)k", "[a-z&&[^aeiou]]{2,3}?", "foo|foobar|fox", "(?-u:\\w)\\b"] {
+        match regex_syntax::parse(pattern) {
+            Ok(h) => println!("{}  =>  {}  {}", pattern, String::from_utf8_lossy(&h.print()),
+                String::from_utf8_lossy(&h.dump())),
+            Err(e) => println!("{}: error {} at byte {}", pattern, e.kind, e.at),
+        }
+    }
+    match regex_syntax::parse("ab(c") {
+        Ok(_) => println!("ab(c parsed"),
+        Err(e) => println!("ab(c: error {} at byte {}", e.kind, e.at),
+    }
+    let letters = [(0x41u32, 0x5Au32), (0x61, 0x7A)];
+    let low = [(0x00u32, 0x60u32)];
+    println!("{:?}", shared(&letters, &low));
+}

@@ -1,0 +1,180 @@
+-- Copyright 2026 The regex-syntax-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The walks over two classes in the canonical form give what the operations give.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, max, min, not, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.regex_syntax.specs use canon, canon_from, inter, meet, meet_all, sat, walk, walk1
+from std.List use append-nil, append_assoc
+from RattleGenerated.Prelude use drop, length, inl, inr, ◌⊎◌
+from native.List use get_elem?, drop_of_length-le
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- Each range starts after `m`.
+abbrev pub AllGt : ℕ → List (ℕ × ℕ) → Type 0
+AllGt _ [] = ⊤
+AllGt m (z ∷ r) = (m < z.0) × AllGt m r
+
+pub allgt_mono : (m k : ℕ) (xs : List (ℕ × ℕ)) → AllGt m xs → k ≤ m → AllGt k xs
+unfolding AllGt
+allgt_mono m k [] _ _ = tt
+allgt_mono m k (z ∷ r) a h = (omega only (a.0, h), allgt_mono m k r a.1 h)
+
+-- After a range, the ranges of a class in the canonical form all start after it ends.
+pub canon_above : (p : ℕ × ℕ) (xs : List (ℕ × ℕ)) → canon_from (Some p) xs ≡ true → AllGt p.1 xs
+unfolding AllGt
+canon_above p [] _ = tt
+canon_above p (z ∷ r) k =
+    let gap : p.1 < z.0 = grind (k) in
+    let oz : z.0 ≤ z.1 = grind (k) in
+    let rest : canon_from (Some z) r ≡ true = grind (k) in
+    (gap, allgt_mono z.1 p.1 r (canon_above z r rest) (omega only (gap, oz)))
+
+pub canon_tail : (p : ℕ × ℕ) (xs : List (ℕ × ℕ)) → canon_from (Some p) xs ≡ true → canon xs ≡ true
+canon_tail p [] _ = refl
+canon_tail p (z ∷ r) k = grind (k)
+
+pub inter_nil : (xs : List (ℕ × ℕ)) → inter xs [] ≡ []
+inter_nil [] = refl
+inter_nil (x ∷ xs) = inter_nil xs
+
+-- A range meets none of the ranges that start after it ends.
+pub meet_all_high : (x : ℕ × ℕ) (ys : List (ℕ × ℕ)) → AllGt x.1 ys → meet_all x ys ≡ []
+unfolding AllGt
+meet_all_high x [] _ = refl
+meet_all_high x (y ∷ ys) a =
+    let none : meet x y ≡ [] = grind (a.0) in
+    rw none (meet_all_high x ys a.1)
+
+-- A range that ends before each range of `xs` starts meets none of them.
+pub inter_drop_low : (xs : List (ℕ × ℕ)) (y : ℕ × ℕ) (ys : List (ℕ × ℕ)) → AllGt y.1 xs
+    → inter xs (y ∷ ys) ≡ inter xs ys
+unfolding AllGt
+inter_drop_low [] y ys _ = refl
+inter_drop_low (x ∷ xs) y ys a =
+    let none : meet x y ≡ [] = grind (a.0) in
+    rw (none, inter_drop_low xs y ys a.1) refl
+
+-- One range `x` of `a`, walked over `ys`, given the walk over the ranges after it.
+pub walk_step : (x : ℕ × ℕ) (xs : List (ℕ × ℕ)) → AllGt x.1 xs → x.0 ≤ x.1
+    → ((b : List (ℕ × ℕ)) → canon b ≡ true → walk xs b ≡ inter xs b)
+    → (ys : List (ℕ × ℕ)) → canon ys ≡ true → walk1 x (walk xs) ys ≡ inter (x ∷ xs) ys
+unfolding AllGt
+walk_step x xs ax ox ih [] _ = sym (inter_nil (x ∷ xs))
+walk_step x xs ax ox ih (y ∷ ys) k =
+    let oy : y.0 ≤ y.1 = grind (k) in
+    let ky : canon_from (Some y) ys ≡ true = grind (k) in
+    go (ltb y.1 x.0) refl (ltb x.1 y.0) refl (ltb x.1 y.1) refl oy (canon_above y ys ky)
+       (walk_step x xs ax ox ih ys (canon_tail y ys ky))
+  where
+    go : (b1 : Bool) → ltb y.1 x.0 ≡ b1 → (b2 : Bool) → ltb x.1 y.0 ≡ b2 → (b3 : Bool) → ltb x.1 y.1 ≡ b3
+        → y.0 ≤ y.1 → AllGt y.1 ys → walk1 x (walk xs) ys ≡ inter (x ∷ xs) ys
+        → walk1 x (walk xs) (y ∷ ys) ≡ inter (x ∷ xs) (y ∷ ys)
+    go true e1 _ _ _ _ oy ay rec =
+        let none : meet x y ≡ [] = grind (e1) in
+        let low : inter xs (y ∷ ys) ≡ inter xs ys =
+            inter_drop_low xs y ys (allgt_mono x.1 y.1 xs ax (grind (e1, ox))) in
+        rw (e1, none, low) rec
+    go false e1 true e2 _ _ oy ay rec =
+        let none : meet_all x (y ∷ ys) ≡ [] =
+            meet_all_high x (y ∷ ys) (grind (e2), allgt_mono y.1 x.1 ys ay (grind (e2, oy))) in
+        rw (e1, e2, none) (ih (y ∷ ys) k)
+    go false e1 false e2 true e3 oy ay rec =
+        let none : meet_all x ys ≡ [] = meet_all_high x ys (allgt_mono y.1 x.1 ys ay (grind (e3))) in
+        rw (e1, e2, e3, none, append-nil (meet x y)) (ap (λ l. meet x y ++ l) (ih (y ∷ ys) k))
+    go false e1 false e2 false e3 oy ay rec =
+        let low : inter xs (y ∷ ys) ≡ inter xs ys = inter_drop_low xs y ys (allgt_mono x.1 y.1 xs ax (grind (e3))) in
+        rw (e1, e2, e3, low, append_assoc (meet x y) (meet_all x ys) (inter xs ys)) (ap (λ l. meet x y ++ l) rec)
+
+-- For two classes in the canonical form, the walk is the intersection.
+pub walk_inter : (a b : List (ℕ × ℕ)) → canon a ≡ true → canon b ≡ true → walk a b ≡ inter a b
+walk_inter [] b _ _ = refl
+walk_inter (x ∷ xs) b ka kb =
+    let ox : x.0 ≤ x.1 = grind (ka) in
+    let kx : canon_from (Some x) xs ≡ true = grind (ka) in
+    walk_step x xs (canon_above x xs kx) ox (λ b2 k2. walk_inter xs b2 (canon_tail x xs kx) k2) b kb
+
+-- ---- The walk in steps, as the loop takes them
+
+pub walk_nil_r : (xs : List (ℕ × ℕ)) → walk xs [] ≡ []
+walk_nil_r [] = refl
+walk_nil_r (x ∷ xs) = refl
+
+-- When either class is used up, the walk is done.
+pub walk_done : (out a b : List (ℕ × ℕ)) (i j : ℕ) → (length a ≤ i) ⊎ (length b ≤ j)
+    → out ++ walk (drop i a) (drop j b) ≡ walk a b → out ≡ walk a b
+walk_done out a b i j (inl h) inv =
+    let e : walk (drop i a) (drop j b) ≡ [] = rw (drop_of_length-le a h) refl in
+    sym (append-nil out) ∙ ap (λ l. out ++ l) (sym e) ∙ inv
+walk_done out a b i j (inr h) inv =
+    let e : walk (drop i a) (drop j b) ≡ [] = rw (drop_of_length-le b h) (walk_nil_r (drop i a)) in
+    sym (append-nil out) ∙ ap (λ l. out ++ l) (sym e) ∙ inv
+
+pub walk_open : (a b : List (ℕ × ℕ)) (i j : ℕ) (x y : ℕ × ℕ) → get_elem? a i ≡ Some x → get_elem? b j ≡ Some y
+    → walk (drop i a) (drop j b) ≡ walk1 x (walk (drop (i + 1) a)) (y ∷ drop (j + 1) b)
+walk_open a b i j x y ha hb = rw (drop_next a i ha, drop_next b j hb) refl
+
+pub walk_open_a : (a ys : List (ℕ × ℕ)) (i : ℕ) (x : ℕ × ℕ) → get_elem? a i ≡ Some x
+    → walk (drop i a) ys ≡ walk1 x (walk (drop (i + 1) a)) ys
+walk_open_a a ys i x ha = rw (drop_next a i ha) refl
+
+pub walk_open_b : (xs b : List (ℕ × ℕ)) (j : ℕ) (y : ℕ × ℕ) → get_elem? b j ≡ Some y
+    → walk xs (drop j b) ≡ walk xs (y ∷ drop (j + 1) b)
+walk_open_b xs b j y hb = rw (drop_next b j hb) refl
+
+-- A range of `b` that ends before `x` starts is passed.
+pub walk_pass_b : (out a b : List (ℕ × ℕ)) (i j : ℕ) (x y : ℕ × ℕ) → get_elem? a i ≡ Some x
+    → get_elem? b j ≡ Some y → y.1 < x.0
+    → out ++ walk (drop i a) (drop j b) ≡ walk a b → out ++ walk (drop i a) (drop (j + 1) b) ≡ walk a b
+walk_pass_b out a b i j x y ha hb h inv =
+    let t : ltb y.1 x.0 ≡ true = grind (h) in
+    let e : walk (drop i a) (drop j b) ≡ walk (drop i a) (drop (j + 1) b) =
+        walk_open a b i j x y ha hb ∙ rw t (sym (walk_open_a a (drop (j + 1) b) i x ha)) in
+    ap (λ l. out ++ l) (sym e) ∙ inv
+
+-- `x` is passed if it ends before the range of `b` starts.
+pub walk_pass_a : (out a b : List (ℕ × ℕ)) (i j : ℕ) (x y : ℕ × ℕ) → get_elem? a i ≡ Some x
+    → get_elem? b j ≡ Some y → x.0 ≤ y.1 → x.1 < y.0
+    → out ++ walk (drop i a) (drop j b) ≡ walk a b → out ++ walk (drop (i + 1) a) (drop j b) ≡ walk a b
+walk_pass_a out a b i j x y ha hb h1 h2 inv =
+    let t1 : ltb y.1 x.0 ≡ false = grind (h1) in
+    let t2 : ltb x.1 y.0 ≡ true = grind (h2) in
+    let e : walk (drop i a) (drop j b) ≡ walk (drop (i + 1) a) (drop j b) =
+        walk_open a b i j x y ha hb ∙ rw (t1, t2) (sym (walk_open_b (drop (i + 1) a) b j y hb)) in
+    ap (λ l. out ++ l) (sym e) ∙ inv
+
+-- They meet, and `x` ends first.
+pub walk_meet_a : (out out2 a b : List (ℕ × ℕ)) (i j : ℕ) (x y : ℕ × ℕ) → get_elem? a i ≡ Some x
+    → get_elem? b j ≡ Some y → x.0 ≤ y.1 → y.0 ≤ x.1 → x.1 < y.1 → out2 ≡ out ++ meet x y
+    → out ++ walk (drop i a) (drop j b) ≡ walk a b → out2 ++ walk (drop (i + 1) a) (drop j b) ≡ walk a b
+walk_meet_a out out2 a b i j x y ha hb h1 h2 h3 o inv =
+    let t1 : ltb y.1 x.0 ≡ false = grind (h1) in
+    let t2 : ltb x.1 y.0 ≡ false = grind (h2) in
+    let t3 : ltb x.1 y.1 ≡ true = grind (h3) in
+    let e : walk (drop i a) (drop j b) ≡ meet x y ++ walk (drop (i + 1) a) (drop j b) =
+        walk_open a b i j x y ha hb
+        ∙ rw (t1, t2, t3) (ap (λ l. meet x y ++ l) (sym (walk_open_b (drop (i + 1) a) b j y hb))) in
+    rw (o, append_assoc out (meet x y) (walk (drop (i + 1) a) (drop j b))) (ap (λ l. out ++ l) (sym e) ∙ inv)
+
+-- They meet, and the range of `b` ends first, or both end together.
+pub walk_meet_b : (out out2 a b : List (ℕ × ℕ)) (i j : ℕ) (x y : ℕ × ℕ) → get_elem? a i ≡ Some x
+    → get_elem? b j ≡ Some y → x.0 ≤ y.1 → y.0 ≤ x.1 → y.1 ≤ x.1 → out2 ≡ out ++ meet x y
+    → out ++ walk (drop i a) (drop j b) ≡ walk a b → out2 ++ walk (drop i a) (drop (j + 1) b) ≡ walk a b
+walk_meet_b out out2 a b i j x y ha hb h1 h2 h3 o inv =
+    let t1 : ltb y.1 x.0 ≡ false = grind (h1) in
+    let t2 : ltb x.1 y.0 ≡ false = grind (h2) in
+    let t3 : ltb x.1 y.1 ≡ false = grind (h3) in
+    let e : walk (drop i a) (drop j b) ≡ meet x y ++ walk (drop i a) (drop (j + 1) b) =
+        walk_open a b i j x y ha hb
+        ∙ rw (t1, t2, t3) (ap (λ l. meet x y ++ l) (sym (walk_open_a a (drop (j + 1) b) i x ha))) in
+    rw (o, append_assoc out (meet x y) (walk (drop i a) (drop (j + 1) b))) (ap (λ l. out ++ l) (sym e) ∙ inv)
+
+pub meet_none : (x y : ℕ × ℕ) → min x.1 y.1 < max x.0 y.0 → meet x y ≡ []
+meet_none x y h = let t : leb (max x.0 y.0) (min x.1 y.1) ≡ false = grind (h) in rw t refl
+
+pub meet_one : (x y : ℕ × ℕ) → max x.0 y.0 ≤ min x.1 y.1 → meet x y ≡ [ (max x.0 y.0, min x.1 y.1) ]
+meet_one x y h = let t : leb (max x.0 y.0) (min x.1 y.1) ≡ true = grind (h) in rw t refl

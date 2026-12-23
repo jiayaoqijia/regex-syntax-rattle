@@ -1,0 +1,606 @@
+// Copyright 2026 The regex-syntax-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The high-level form of a regular expression, as the crate's `Hir`: its nodes in one list, each part before the
+//! node that holds it, and the crate's smart constructors, which join literals, flatten concatenations and
+//! alternations, and turn classes of one character into literals. Tested against the crate, not proved.
+
+use super::class;
+
+/// The kind of a node, as the crate's `HirKind`.
+#[derive(Clone, Drop)]
+pub enum Kind {
+    /// Matches the empty string.
+    Empty,
+    /// The bytes of a literal, never empty.
+    Literal(Vec<u8>),
+    /// A class: of code points if the flag is true, else of bytes; its ranges are canonical. An empty class is the
+    /// crate's `fail`, of bytes.
+    Class(bool, Vec<(u32, u32)>),
+    /// An assertion, numbered in the order of the crate's `Look`: `\A`, `\z`, `(?m:^)`, `(?m:$)`, `(?mR:^)`,
+    /// `(?mR:$)`, then the word boundaries, ASCII before Unicode.
+    Look(u8),
+    /// At least, at most if any, greedy, and the node that repeats.
+    Repetition(u32, Option<u32>, bool, usize),
+    /// The group's index, its name if any, and the node inside.
+    Capture(u32, Option<Vec<u8>>, usize),
+    /// Two or more nodes one after the other.
+    Concat(Vec<usize>),
+    /// Two or more nodes, the first that matches.
+    Alternation(Vec<usize>),
+}
+
+/// A regular expression: its nodes, the longest match of each in bytes if it has one, and the node at the top.
+#[derive(Drop)]
+pub struct Hir {
+    pub nodes: Vec<Kind>,
+    pub longest: Vec<Option<usize>>,
+    pub root: usize,
+}
+
+/// The bytes of a code point in UTF-8, after `out`.
+pub fn push_utf8(out: &mut Vec<u8>, c: u32) {
+    if c < 0x80 {
+        out.push((c & 0x7F) as u8);
+    } else if c < 0x800 {
+        out.push((0xC0 | ((c >> 6) & 0x1F)) as u8);
+        out.push((0x80 | (c & 0x3F)) as u8);
+    } else if c < 0x10000 {
+        out.push((0xE0 | ((c >> 12) & 0x0F)) as u8);
+        out.push((0x80 | ((c >> 6) & 0x3F)) as u8);
+        out.push((0x80 | (c & 0x3F)) as u8);
+    } else {
+        out.push((0xF0 | ((c >> 18) & 0x07)) as u8);
+        out.push((0x80 | ((c >> 12) & 0x3F)) as u8);
+        out.push((0x80 | ((c >> 6) & 0x3F)) as u8);
+        out.push((0x80 | (c & 0x3F)) as u8);
+    }
+}
+
+/// The number of bytes of a code point in UTF-8.
+fn utf8_len(c: u32) -> usize {
+    if c < 0x80 {
+        1
+    } else if c < 0x800 {
+        2
+    } else if c < 0x10000 {
+        3
+    } else {
+        4
+    }
+}
+
+fn at(bytes: &[u8], i: usize) -> u32 {
+    match bytes.get(i) {
+        Some(b) => *b as u32,
+        None => 0,
+    }
+}
+
+/// The code point that a literal's bytes are, if they are exactly one in UTF-8.
+pub fn one_char(bytes: &[u8]) -> Option<u32> {
+    let n = bytes.len();
+    let b0 = at(bytes, 0);
+    let c = if n == 1 && b0 < 0x80 {
+        b0
+    } else if n == 2 && 0xC2 <= b0 && b0 < 0xE0 {
+        ((b0 & 0x1F) << 6) | (at(bytes, 1) & 0x3F)
+    } else if n == 3 && 0xE0 <= b0 && b0 < 0xF0 {
+        ((b0 & 0x0F) << 12) | ((at(bytes, 1) & 0x3F) << 6) | (at(bytes, 2) & 0x3F)
+    } else if n == 4 && 0xF0 <= b0 && b0 < 0xF5 {
+        ((b0 & 0x07) << 18) | ((at(bytes, 1) & 0x3F) << 12) | ((at(bytes, 2) & 0x3F) << 6) | (at(bytes, 3) & 0x3F)
+    } else {
+        return None;
+    };
+    let mut again: Vec<u8> = Vec::new();
+    push_utf8(&mut again, c);
+    if again.as_slice() == bytes && !(0xD800 <= c && c <= 0xDFFF) && c <= 0x10FFFF {
+        Some(c)
+    } else {
+        None
+    }
+}
+
+fn copy_bytes(a: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for &b in a {
+        out.push(b);
+    }
+    out
+}
+
+fn copy_indices(a: &[usize]) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    for &b in a {
+        out.push(b);
+    }
+    out
+}
+
+fn add_longest(a: Option<usize>, b: Option<usize>) -> Option<usize> {
+    match (a, b) {
+        (Some(x), Some(y)) => x.checked_add(y),
+        _ => None,
+    }
+}
+
+impl Hir {
+    /// No nodes yet.
+    pub fn new() -> Hir {
+        Hir { nodes: Vec::new(), longest: Vec::new(), root: 0 }
+    }
+
+    fn push(&mut self, kind: Kind, longest: Option<usize>) -> usize {
+        let i = self.nodes.len();
+        self.nodes.push(kind);
+        self.longest.push(longest);
+        i
+    }
+
+    /// The kind of node `i`, numbered: 0 empty, 1 literal, 2 class, 3 look, 4 repetition, 5 capture, 6 concat,
+    /// 7 alternation; 8 if there is no such node.
+    pub fn tag(&self, i: usize) -> u8 {
+        match self.nodes.get(i) {
+            Some(Kind::Empty) => 0,
+            Some(Kind::Literal(_)) => 1,
+            Some(Kind::Class(_, _)) => 2,
+            Some(Kind::Look(_)) => 3,
+            Some(Kind::Repetition(_, _, _, _)) => 4,
+            Some(Kind::Capture(_, _, _)) => 5,
+            Some(Kind::Concat(_)) => 6,
+            Some(Kind::Alternation(_)) => 7,
+            None => 8,
+        }
+    }
+
+    /// The bytes of a literal node, else none.
+    pub fn literal_bytes(&self, i: usize) -> Vec<u8> {
+        match self.nodes.get(i) {
+            Some(Kind::Literal(b)) => copy_bytes(b.as_slice()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The parts of a concatenation or an alternation, else none.
+    pub fn parts(&self, i: usize) -> Vec<usize> {
+        match self.nodes.get(i) {
+            Some(Kind::Concat(xs)) => copy_indices(xs.as_slice()),
+            Some(Kind::Alternation(xs)) => copy_indices(xs.as_slice()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether a class node is of code points, and its ranges.
+    pub fn class_of(&self, i: usize) -> (bool, Vec<(u32, u32)>) {
+        match self.nodes.get(i) {
+            Some(Kind::Class(u, r)) => (*u, class::copy(r.as_slice())),
+            _ => (true, Vec::new()),
+        }
+    }
+
+    fn longest_of(&self, i: usize) -> Option<usize> {
+        match self.longest.get(i) {
+            Some(v) => *v,
+            None => None,
+        }
+    }
+
+    /// The crate's `Hir::empty`.
+    pub fn empty(&mut self) -> usize {
+        self.push(Kind::Empty, Some(0))
+    }
+
+    /// The crate's `Hir::literal`: the empty string if there are no bytes.
+    pub fn literal(&mut self, bytes: Vec<u8>) -> usize {
+        if bytes.len() == 0 {
+            return self.empty();
+        }
+        let n = bytes.len();
+        self.push(Kind::Literal(bytes), Some(n))
+    }
+
+    /// The crate's `Hir::class`: an empty class fails, a class of one member is a literal.
+    pub fn class(&mut self, unicode: bool, ranges: Vec<(u32, u32)>) -> usize {
+        let n = ranges.len();
+        if n == 0 {
+            return self.push(Kind::Class(false, ranges), None);
+        }
+        if n == 1 {
+            let (a, b) = match ranges.get(0) {
+                Some(&r) => r,
+                None => (0, 1),
+            };
+            if a == b {
+                let mut bytes: Vec<u8> = Vec::new();
+                if unicode {
+                    push_utf8(&mut bytes, a);
+                } else {
+                    bytes.push((a & 0xFF) as u8);
+                }
+                return self.literal(bytes);
+            }
+        }
+        let longest = if n == 0 {
+            None
+        } else if !unicode {
+            Some(1)
+        } else {
+            let last = match ranges.get(n - 1) {
+                Some(&(_, b)) => b,
+                None => 0,
+            };
+            Some(utf8_len(last))
+        };
+        self.push(Kind::Class(unicode, ranges), longest)
+    }
+
+    /// The crate's `Hir::look`.
+    pub fn look(&mut self, look: u8) -> usize {
+        self.push(Kind::Look(look), Some(0))
+    }
+
+    /// The crate's `Hir::repetition`: a node that matches only the empty string repeats at most once, and `{0}`
+    /// and `{1}` are the empty string and the node.
+    pub fn repetition(&mut self, min: u32, max: Option<u32>, greedy: bool, sub: usize) -> usize {
+        let mut min = min;
+        let mut max = max;
+        let sub_longest = self.longest_of(sub);
+        if sub_longest == Some(0) {
+            if min > 1 {
+                min = 1;
+            }
+            max = match max {
+                Some(m) => Some(if m > 1 { 1 } else { m }),
+                None => Some(1),
+            };
+        }
+        if min == 0 && max == Some(0) {
+            return self.empty();
+        }
+        if min == 1 && max == Some(1) {
+            return sub;
+        }
+        let longest = match (max, sub_longest) {
+            (Some(m), Some(l)) => l.checked_mul(m as usize),
+            _ => None,
+        };
+        self.push(Kind::Repetition(min, max, greedy, sub), longest)
+    }
+
+    /// The crate's `Hir::capture`.
+    pub fn capture(&mut self, index: u32, name: Option<Vec<u8>>, sub: usize) -> usize {
+        let longest = self.longest_of(sub);
+        self.push(Kind::Capture(index, name, sub), longest)
+    }
+
+    /// The crate's `Hir::concat`: literals next to each other are joined, inner concatenations are flattened and
+    /// empty nodes dropped.
+    pub fn concat(&mut self, subs: &[usize]) -> usize {
+        let mut flat: Vec<usize> = Vec::new();
+        for &s in subs {
+            if self.tag(s) == 6 {
+                let inner = self.parts(s);
+                for &x in inner.as_slice() {
+                    flat.push(x);
+                }
+            } else if self.tag(s) != 0 {
+                flat.push(s);
+            }
+        }
+        let mut new: Vec<usize> = Vec::new();
+        let mut prior: Vec<u8> = Vec::new();
+        for &x in flat.as_slice() {
+            if self.tag(x) == 1 {
+                let b = self.literal_bytes(x);
+                for &y in b.as_slice() {
+                    prior.push(y);
+                }
+            } else {
+                if prior.len() > 0 {
+                    let bytes = copy_bytes(prior.as_slice());
+                    let l = self.literal(bytes);
+                    new.push(l);
+                    prior = Vec::new();
+                }
+                new.push(x);
+            }
+        }
+        if prior.len() > 0 {
+            let l = self.literal(prior);
+            new.push(l);
+        }
+        if new.len() == 0 {
+            return self.empty();
+        }
+        if new.len() == 1 {
+            return match new.get(0) {
+                Some(&x) => x,
+                None => 0,
+            };
+        }
+        let mut longest: Option<usize> = Some(0);
+        for &x in new.as_slice() {
+            longest = add_longest(longest, self.longest_of(x));
+        }
+        self.push(Kind::Concat(new), longest)
+    }
+
+    /// The class of the nodes if every one is a class, or with `literals` a literal of one member, of code points if
+    /// `unicode`; a class of the other kind is taken only if it is ASCII.
+    fn all_classes(&self, subs: &[usize], unicode: bool, literals: bool) -> Option<Vec<(u32, u32)>> {
+        let mut all: Vec<(u32, u32)> = Vec::new();
+        for &x in subs {
+            let t = self.tag(x);
+            if t == 1 && literals {
+                let b = self.literal_bytes(x);
+                if unicode {
+                    match one_char(b.as_slice()) {
+                        Some(c) => all.push((c, c)),
+                        None => return None,
+                    }
+                } else {
+                    if b.len() != 1 {
+                        return None;
+                    }
+                    let c = at(b.as_slice(), 0);
+                    all.push((c, c));
+                }
+            } else if t == 2 {
+                let (u, r) = self.class_of(x);
+                if u != unicode {
+                    let n = r.len();
+                    if n > 0 {
+                        let last = match r.get(n - 1) {
+                            Some(&(_, b)) => b,
+                            None => 0,
+                        };
+                        if last > 0x7F {
+                            return None;
+                        }
+                    }
+                }
+                for &y in r.as_slice() {
+                    all.push(y);
+                }
+            } else {
+                return None;
+            }
+        }
+        Some(class::canonical(all.as_slice()))
+    }
+
+    /// Whether two nodes are the same literal, class or assertion.
+    fn same_leaf(&self, a: usize, b: usize) -> bool {
+        let t = self.tag(a);
+        if t != self.tag(b) {
+            return false;
+        }
+        if t == 1 {
+            let x = self.literal_bytes(a);
+            let y = self.literal_bytes(b);
+            return x.as_slice() == y.as_slice();
+        }
+        if t == 2 {
+            let (u, x) = self.class_of(a);
+            let (v, y) = self.class_of(b);
+            return u == v && x.as_slice() == y.as_slice();
+        }
+        if t == 3 {
+            let x = match self.nodes.get(a) {
+                Some(Kind::Look(k)) => *k,
+                _ => 0,
+            };
+            let y = match self.nodes.get(b) {
+                Some(Kind::Look(k)) => *k,
+                _ => 0,
+            };
+            return x == y;
+        }
+        false
+    }
+
+    /// The crate's `Hir::alternation`: inner alternations are flattened; branches that are all single characters or
+    /// classes become one class; a prefix that every branch has is taken out.
+    pub fn alternation(&mut self, subs: &[usize]) -> usize {
+        let mut new: Vec<usize> = Vec::new();
+        for &s in subs {
+            if self.tag(s) == 7 {
+                let inner = self.parts(s);
+                for &x in inner.as_slice() {
+                    new.push(x);
+                }
+            } else {
+                new.push(s);
+            }
+        }
+        if new.len() == 0 {
+            return self.class(true, Vec::new());
+        }
+        if new.len() == 1 {
+            return match new.get(0) {
+                Some(&x) => x,
+                None => 0,
+            };
+        }
+        let mut chars = true;
+        let mut bytes = true;
+        for &x in new.as_slice() {
+            if self.tag(x) != 1 {
+                chars = false;
+                bytes = false;
+            } else {
+                let b = self.literal_bytes(x);
+                if one_char(b.as_slice()).is_none() {
+                    chars = false;
+                }
+                if b.len() != 1 {
+                    bytes = false;
+                }
+            }
+        }
+        if chars {
+            if let Some(r) = self.all_classes(new.as_slice(), true, true) {
+                return self.class(true, r);
+            }
+        }
+        if bytes {
+            if let Some(r) = self.all_classes(new.as_slice(), false, true) {
+                return self.class(false, r);
+            }
+        }
+        if let Some(r) = self.all_classes(new.as_slice(), true, false) {
+            return self.class(true, r);
+        }
+        if let Some(r) = self.all_classes(new.as_slice(), false, false) {
+            return self.class(false, r);
+        }
+        // The prefix that every branch, a concatenation, has, of literals, classes and assertions only.
+        let first = match new.get(0) {
+            Some(&x) => x,
+            None => 0,
+        };
+        let mut lifted = false;
+        if self.tag(first) == 6 {
+            let head = self.parts(first);
+            let mut common = head.len();
+            let mut every = true;
+            for &h in new.as_slice() {
+                if self.tag(h) != 6 {
+                    every = false;
+                } else {
+                    let xs = self.parts(h);
+                    let mut k: usize = 0;
+                    for j in 0..common {
+                        let a = match head.get(j) {
+                            Some(&v) => v,
+                            None => 0,
+                        };
+                        let b = match xs.get(j) {
+                            Some(&v) => v,
+                            None => usize::MAX,
+                        };
+                        if k == j && b != usize::MAX && self.same_leaf(a, b) {
+                            k = j + 1;
+                        }
+                    }
+                    common = k;
+                }
+            }
+            if every && common > 0 {
+                lifted = true;
+                let mut suffixes: Vec<usize> = Vec::new();
+                for &h in new.as_slice() {
+                    let xs = self.parts(h);
+                    let mut rest: Vec<usize> = Vec::new();
+                    for j in common..xs.len() {
+                        if let Some(&v) = xs.get(j) {
+                            rest.push(v);
+                        }
+                    }
+                    let c = self.concat(rest.as_slice());
+                    suffixes.push(c);
+                }
+                let mut out: Vec<usize> = Vec::new();
+                for j in 0..common {
+                    if let Some(&v) = head.get(j) {
+                        out.push(v);
+                    }
+                }
+                let alt = self.alternation_plain(suffixes.as_slice());
+                out.push(alt);
+                return self.concat(out.as_slice());
+            }
+        }
+        if lifted {
+            return 0;
+        }
+        let mut longest: Option<usize> = None;
+        let mut any = true;
+        for &x in new.as_slice() {
+            match self.longest_of(x) {
+                Some(l) => {
+                    longest = match longest {
+                        Some(m) => Some(if l > m { l } else { m }),
+                        None => Some(l),
+                    };
+                }
+                None => any = false,
+            }
+        }
+        if !any {
+            longest = None;
+        }
+        self.push(Kind::Alternation(new), longest)
+    }
+
+    /// The alternation of the suffixes after a lifted prefix: as `alternation`, but without lifting again, since the
+    /// crate's `lift_common_prefix` goes one level deep for each call.
+    fn alternation_plain(&mut self, subs: &[usize]) -> usize {
+        let mut new: Vec<usize> = Vec::new();
+        for &s in subs {
+            if self.tag(s) == 7 {
+                let inner = self.parts(s);
+                for &x in inner.as_slice() {
+                    new.push(x);
+                }
+            } else {
+                new.push(s);
+            }
+        }
+        if new.len() == 1 {
+            return match new.get(0) {
+                Some(&x) => x,
+                None => 0,
+            };
+        }
+        let mut chars = true;
+        let mut bytes = true;
+        for &x in new.as_slice() {
+            if self.tag(x) != 1 {
+                chars = false;
+                bytes = false;
+            } else {
+                let b = self.literal_bytes(x);
+                if one_char(b.as_slice()).is_none() {
+                    chars = false;
+                }
+                if b.len() != 1 {
+                    bytes = false;
+                }
+            }
+        }
+        if chars {
+            if let Some(r) = self.all_classes(new.as_slice(), true, true) {
+                return self.class(true, r);
+            }
+        }
+        if bytes {
+            if let Some(r) = self.all_classes(new.as_slice(), false, true) {
+                return self.class(false, r);
+            }
+        }
+        if let Some(r) = self.all_classes(new.as_slice(), true, false) {
+            return self.class(true, r);
+        }
+        if let Some(r) = self.all_classes(new.as_slice(), false, false) {
+            return self.class(false, r);
+        }
+        let mut longest: Option<usize> = None;
+        let mut any = true;
+        for &x in new.as_slice() {
+            match self.longest_of(x) {
+                Some(l) => {
+                    longest = match longest {
+                        Some(m) => Some(if l > m { l } else { m }),
+                        None => Some(l),
+                    };
+                }
+                None => any = false,
+            }
+        }
+        if !any {
+            longest = None;
+        }
+        self.push(Kind::Alternation(new), longest)
+    }
+}

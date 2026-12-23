@@ -1,0 +1,16 @@
+-- Copyright 2026 The regex-syntax-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.example.crate.needs use shared-returns-goal
+from Rattle.regex_syntax.specs.Lemmas.Classes use member_inter
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+pub shared-returns {𝓁} : shared-returns-goal {𝓁}
+shared-returns known c = rw known.intersection.ensures.value (member_inter _ _ c)

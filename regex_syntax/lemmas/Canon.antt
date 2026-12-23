@@ -1,0 +1,237 @@
+-- Copyright 2026 The regex-syntax-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The canonical form: `canonical` gives a class in it, and a class that is in it is its own canonical form.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, max, min, not, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.regex_syntax.specs use
+    before, canon, canon_from, canonical, in_range, insert, member, merge_from, sat, sort_from, touch
+from Rattle.regex_syntax.specs.Lemmas.Classes use Ordered, ordered_sort_from
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- Each range starts at `m` or before.
+abbrev pub AllLe : ℕ → List (ℕ × ℕ) → Type 0
+AllLe _ [] = ⊤
+AllLe m (y ∷ r) = (y.0 ≤ m) × AllLe m r
+
+pub allle_mono : (m k : ℕ) (xs : List (ℕ × ℕ)) → AllLe m xs → m ≤ k → AllLe k xs
+unfolding AllLe
+allle_mono m k [] _ _ = tt
+allle_mono m k (y ∷ r) a h = (omega only (a.0, h), allle_mono m k r a.1 h)
+
+pub allle_append : (m : ℕ) (xs ys : List (ℕ × ℕ)) → AllLe m xs → AllLe m ys → AllLe m (xs ++ ys)
+unfolding AllLe
+allle_append m [] ys _ b = b
+allle_append m (y ∷ r) ys a b = (a.0, allle_append m r ys a.1 b)
+
+-- A range that starts after every range of `acc` goes at its end.
+pub insert_last : (x : ℕ × ℕ) (acc : List (ℕ × ℕ)) (m : ℕ) → AllLe m acc → m < x.0 → insert x acc ≡ acc ++ [ x ]
+unfolding AllLe
+insert_last x [] m _ _ = refl
+insert_last x (y ∷ r) m a h =
+    let t : before y x ≡ true = grind (a.0, h) in
+    rw t (ap (λ l. y ∷ l) (insert_last x r m a.1 h))
+
+pub sort_canon : (acc xs : List (ℕ × ℕ)) (p : ℕ × ℕ) → AllLe p.0 acc → p.0 ≤ p.1 → canon_from (Some p) xs ≡ true
+    → sort_from acc xs ≡ acc ++ xs
+unfolding AllLe
+sort_canon acc [] p _ _ _ = sym (append-nil acc)
+sort_canon acc (x ∷ xs) p a h k =
+    let gap : p.1 < x.0 = grind (k) in
+    let ox : x.0 ≤ x.1 = grind (k) in
+    let rest : canon_from (Some x) xs ≡ true = grind (k) in
+    let placed : insert x acc ≡ acc ++ [ x ] = insert_last x acc p.0 a (omega only (h, gap)) in
+    let all : AllLe x.0 (acc ++ [ x ]) =
+        allle_append x.0 acc [ x ] (allle_mono p.0 x.0 acc a (omega only (h, gap))) (omega, tt) in
+    rw placed (sort_canon (acc ++ [ x ]) xs x all ox rest ∙ append_assoc acc [ x ] xs)
+
+pub merge_canon : (c : ℕ × ℕ) (xs : List (ℕ × ℕ)) → c.0 ≤ c.1 → canon_from (Some c) xs ≡ true
+    → merge_from (Some c) xs ≡ c ∷ xs
+merge_canon c [] _ _ = refl
+merge_canon c (x ∷ xs) h k =
+    let ox : x.0 ≤ x.1 = grind (k) in
+    let rest : canon_from (Some x) xs ≡ true = grind (k) in
+    let apart : touch c x ≡ false = grind (k, h, ox) in
+    rw apart (ap (λ l. c ∷ l) (merge_canon x xs ox rest))
+
+-- A class in the canonical form is its own canonical form.
+pub canonical_canon : (xs : List (ℕ × ℕ)) → canon xs ≡ true → canonical xs ≡ xs
+unfolding AllLe
+canonical_canon [] _ = refl
+canonical_canon (x ∷ xs) k =
+    let ox : x.0 ≤ x.1 = grind (k) in
+    let rest : canon_from (Some x) xs ≡ true = grind (k) in
+    let sorted : sort_from [ x ] xs ≡ x ∷ xs = sort_canon [ x ] xs x (omega, tt) ox rest in
+    rw sorted (merge_canon x xs ox rest)
+
+-- ---- `canonical` gives the canonical form
+
+-- The ranges start in order, none before `m`.
+abbrev pub SortedFrom : ℕ → List (ℕ × ℕ) → Type 0
+SortedFrom _ [] = ⊤
+SortedFrom m (y ∷ r) = (m ≤ y.0) × SortedFrom y.0 r
+
+pub sorted_mono : (m k : ℕ) (xs : List (ℕ × ℕ)) → SortedFrom m xs → k ≤ m → SortedFrom k xs
+unfolding SortedFrom
+sorted_mono m k [] _ _ = tt
+sorted_mono m k (y ∷ r) s h = (omega only (s.0, h), s.1)
+
+pub sorted_insert : (x : ℕ × ℕ) (acc : List (ℕ × ℕ)) (m : ℕ) → SortedFrom m acc → m ≤ x.0
+    → SortedFrom m (insert x acc)
+unfolding SortedFrom
+sorted_insert x [] m _ h = (h, tt)
+sorted_insert x (y ∷ r) m s h = go (before y x) refl (sorted_insert x r y.0 s.1)
+  where
+    go : (b : Bool) → before y x ≡ b → (y.0 ≤ x.0 → SortedFrom y.0 (insert x r)) → SortedFrom m (insert x (y ∷ r))
+    go true e ih = rw e (s.0, ih (grind (e)))
+    go false e _ = rw e (h, (grind (e), s.1))
+
+pub sorted_sort_from : (acc xs : List (ℕ × ℕ)) → SortedFrom 0 acc → SortedFrom 0 (sort_from acc xs)
+sorted_sort_from acc [] s = s
+sorted_sort_from acc (x ∷ xs) s = sorted_sort_from (insert x acc) xs (sorted_insert x acc 0 s (omega))
+
+-- Whether `c` starts after `p` with a gap, if there is a `p`.
+pub gap : Option (ℕ × ℕ) → ℕ × ℕ → Bool
+gap None _ = true
+gap (Some p) c = ltb (sat p.1) c.0
+
+pub gap_start : (p : Option (ℕ × ℕ)) (c d : ℕ × ℕ) → c.0 ≡ d.0 → gap p c ≡ gap p d
+unfolding gap
+gap_start None c d _ = refl
+gap_start (Some q) c d e = ap (λ n. ltb (sat q.1) n) e
+
+pub canon_cons : (p : Option (ℕ × ℕ)) (c : ℕ × ℕ) (r : List (ℕ × ℕ))
+    → canon_from p (c ∷ r) ≡ (gap p c && leb c.0 c.1 && leb c.1 4294967295 && canon_from (Some c) r)
+unfolding gap
+canon_cons None c r = refl
+canon_cons (Some q) c r = refl
+
+-- Each range ends within 32 bits.
+abbrev pub Bounded : List (ℕ × ℕ) → Type 0
+Bounded [] = ⊤
+Bounded (y ∷ r) = (y.1 ≤ 4294967295) × Bounded r
+
+pub bounded_insert : (x : ℕ × ℕ) (acc : List (ℕ × ℕ)) → x.1 ≤ 4294967295 → Bounded acc → Bounded (insert x acc)
+unfolding Bounded
+bounded_insert x [] h _ = (h, tt)
+bounded_insert x (y ∷ r) h b = go (before y x) refl (bounded_insert x r h b.1)
+  where
+    go : (t : Bool) → before y x ≡ t → Bounded (insert x r) → Bounded (insert x (y ∷ r))
+    go true e ih = rw e (b.0, ih)
+    go false e _ = rw e (h, b)
+
+pub bounded_sort_from : (acc xs : List (ℕ × ℕ)) → Bounded acc → Bounded xs → Bounded (sort_from acc xs)
+unfolding Bounded
+bounded_sort_from acc [] b _ = b
+bounded_sort_from acc (x ∷ xs) b bx = bounded_sort_from (insert x acc) xs (bounded_insert x acc bx.0 b) bx.1
+
+-- The ranges joined to `c` and after it are in the canonical form, after `p`.
+pub canon_merge : (p : Option (ℕ × ℕ)) (c : ℕ × ℕ) (xs : List (ℕ × ℕ)) → gap p c ≡ true → c.0 ≤ c.1
+    → c.1 ≤ 4294967295 → SortedFrom c.0 xs → Ordered xs → Bounded xs → canon_from p (merge_from (Some c) xs) ≡ true
+unfolding SortedFrom gap Bounded
+canon_merge p c [] g h hb _ _ _ = canon_cons p c [] ∙ grind (g, h, hb)
+canon_merge p c (x ∷ xs) g h hb s o b = go (touch c x) refl (λ q d. canon_merge q d xs)
+  where
+    go : (t : Bool) → touch c x ≡ t
+        → ((q : Option (ℕ × ℕ)) (d : ℕ × ℕ) → gap q d ≡ true → d.0 ≤ d.1 → d.1 ≤ 4294967295 → SortedFrom d.0 xs
+            → Ordered xs → Bounded xs → canon_from q (merge_from (Some d) xs) ≡ true)
+        → canon_from p (merge_from (Some c) (x ∷ xs)) ≡ true
+    go true e rec =
+        let j : ℕ × ℕ = (min c.0 x.0, max c.1 x.1) in
+        let same : j.0 ≡ c.0 = omega only (s.0) in
+        let gj : gap p j ≡ true = gap_start p j c same ∙ g in
+        rw e (rec p j gj (omega only (h, o.0)) (omega only (hb, b.0)) (sorted_mono x.0 j.0 xs s.1 (omega only (s.0)))
+            o.1 b.1)
+    go false e rec =
+        let after : ltb (sat c.1) x.0 ≡ true = grind (e, s.0, h, o.0) in
+        let rest : canon_from (Some c) (merge_from (Some x) xs) ≡ true =
+            rec (Some c) x after o.0 b.0 s.1 o.1 b.1 in
+        rw e (canon_cons p c (merge_from (Some x) xs) ∙ grind (g, h, hb, rest))
+
+-- Ranges in order of their starts, joined where they touch, are in the canonical form.
+pub canon_joined : (s : List (ℕ × ℕ)) → SortedFrom 0 s → Ordered s → Bounded s
+    → canon_from None (merge_from None s) ≡ true
+unfolding gap SortedFrom Bounded
+canon_joined [] _ _ _ = refl
+canon_joined (c ∷ r) sc oc bc = canon_merge None c r refl oc.0 bc.0 sc.1 oc.1 bc.1
+
+-- `canonical` gives the canonical form, of every class whose ranges start no later than they end, within 32 bits.
+pub canon_canonical : (xs : List (ℕ × ℕ)) → Ordered xs → Bounded xs → canon (canonical xs) ≡ true
+unfolding SortedFrom Bounded
+canon_canonical xs o b = canon_joined (sort_from [] xs) (sorted_sort_from [] xs tt) (ordered_sort_from [] xs tt o)
+    (bounded_sort_from [] xs tt b)
+
+-- ---- Two classes in the canonical form with the same members are the same
+
+pub pair_ext : (a b : ℕ × ℕ) → a.0 ≡ b.0 → a.1 ≡ b.1 → a ≡ b
+pair_ext a b e0 e1 = λ i. (e0 i, e1 i)
+
+-- Nothing up to one past a range is in the ranges after it.
+pub below_none : (p : ℕ × ℕ) (xs : List (ℕ × ℕ)) → canon_from (Some p) xs ≡ true → (c : ℕ) → c ≤ sat p.1
+    → member xs c ≡ false
+below_none p [] _ c _ = refl
+below_none p (z ∷ r) k c h =
+    let gap : sat p.1 < z.0 = grind (k) in
+    let oz : z.0 ≤ z.1 = grind (k) in
+    let rest : canon_from (Some z) r ≡ true = grind (k) in
+    let out : in_range z c ≡ false = grind (gap, h) in
+    let later : member r c ≡ false = below_none z r rest c (grind (gap, h, oz)) in
+    rw (out, later) refl
+
+pub start_le : (x y : ℕ × ℕ) (xs ys : List (ℕ × ℕ)) → canon (x ∷ xs) ≡ true → canon (y ∷ ys) ≡ true
+    → ((c : ℕ) → member (x ∷ xs) c ≡ member (y ∷ ys) c) → x.0 ≤ y.0
+start_le x y xs ys kx ky h =
+    let cases : (y.0 < x.0) ⊎ (x.0 ≤ y.0) = omega in
+    elim cases [
+        inl lt ↦
+            let ox : x.0 ≤ x.1 = grind (kx) in
+            let oy : y.0 ≤ y.1 = grind (ky) in
+            let rx : canon_from (Some x) xs ≡ true = grind (kx) in
+            let none : member xs y.0 ≡ false = below_none x xs rx y.0 (grind (lt, ox)) in
+            absurd (grind (h y.0, none, lt, oy))
+      | inr ge ↦ ge ]
+
+pub end_le : (x y : ℕ × ℕ) (xs ys : List (ℕ × ℕ)) → canon (x ∷ xs) ≡ true → canon (y ∷ ys) ≡ true
+    → ((c : ℕ) → member (x ∷ xs) c ≡ member (y ∷ ys) c) → x.0 ≡ y.0 → x.1 ≤ y.1
+end_le x y xs ys kx ky h e0 =
+    let cases : (y.1 < x.1) ⊎ (x.1 ≤ y.1) = omega in
+    elim cases [
+        inl lt ↦
+            let oy : y.0 ≤ y.1 = grind (ky) in
+            let bx : x.1 ≤ 4294967295 = grind (kx) in
+            let ry : canon_from (Some y) ys ≡ true = grind (ky) in
+            let none : member ys (y.1 + 1) ≡ false = below_none y ys ry (y.1 + 1) (grind (lt, bx)) in
+            absurd (grind (h (y.1 + 1), none, lt, oy, e0))
+      | inr ge ↦ ge ]
+
+pub canon_tail_c : (p : ℕ × ℕ) (xs : List (ℕ × ℕ)) → canon_from (Some p) xs ≡ true → canon xs ≡ true
+canon_tail_c p [] _ = refl
+canon_tail_c p (z ∷ r) k = grind (k)
+
+pub canon_ext : (a b : List (ℕ × ℕ)) → canon a ≡ true → canon b ≡ true → ((c : ℕ) → member a c ≡ member b c)
+    → a ≡ b
+canon_ext [] [] _ _ _ = refl
+canon_ext [] (y ∷ ys) _ ky h = absurd (grind (h y.0, ky))
+canon_ext (x ∷ xs) [] kx _ h = absurd (grind (h x.0, kx))
+canon_ext (x ∷ xs) (y ∷ ys) kx ky h =
+    let e0 : x.0 ≡ y.0 = omega only (start_le x y xs ys kx ky h, start_le y x ys xs ky kx (λ c. sym (h c))) in
+    let e1 : x.1 ≡ y.1 =
+        omega only (end_le x y xs ys kx ky h e0, end_le y x ys xs ky kx (λ c. sym (h c)) (sym e0)) in
+    let rx : canon_from (Some x) xs ≡ true = grind (kx) in
+    let ry : canon_from (Some y) ys ≡ true = grind (ky) in
+    let ox : x.0 ≤ x.1 = grind (kx) in
+    let tails : (c : ℕ) → member xs c ≡ member ys c = λ c.
+        let cases : (c ≤ x.1) ⊎ (x.1 < c) = omega in
+        elim cases [
+            inl le ↦ below_none x xs rx c (grind (le)) ∙ sym (below_none y ys ry c (grind (le, e1)))
+          | inr gt ↦
+                let ox2 : in_range x c ≡ false = grind (gt) in
+                let oy2 : in_range y c ≡ false = grind (gt, e1) in
+                grind (h c, ox2, oy2) ] in
+    rw (pair_ext x y e0 e1) (ap (λ l. y ∷ l) (canon_ext xs ys (canon_tail_c x xs rx) (canon_tail_c y ys ry) tails))
+

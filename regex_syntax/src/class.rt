@@ -1,0 +1,466 @@
+// Copyright 2026 The regex-syntax-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Sets of code points or bytes as lists of ranges, and the operations on them. Each function computes a definition
+//! of `specs`; the theorems of `lemmas/Classes.antt` say what the definitions do to the members.
+
+/// The largest member there can be.
+fn top(unicode: bool) -> u32
+    ensures { result ≡ specs.top unicode }
+{
+    if unicode { 0x10FFFF } else { 255 }
+}
+
+/// The next value, over the surrogates for code points.
+fn next(unicode: bool, c: u32) -> u32
+    requires { c < 4294967295 }
+    ensures { result ≡ specs.next unicode c }
+{
+    if unicode && c == 0xD7FF { 0xE000 } else { c + 1 }
+}
+
+/// The value before, over the surrogates for code points.
+fn prev(unicode: bool, c: u32) -> u32
+    requires { 0 < c }
+    ensures { result ≡ specs.prev unicode c }
+{
+    if unicode && c == 0xE000 { 0xD7FF } else { c - 1 }
+}
+
+fn smaller(a: u32, b: u32) -> u32
+    ensures { result ≡ min a b }
+{
+    if a <= b { a } else { b }
+}
+
+fn larger(a: u32, b: u32) -> u32
+    ensures { result ≡ max a b }
+{
+    if a <= b { b } else { a }
+}
+
+/// The ranges, copied.
+pub fn copy(a: &[(u32, u32)]) -> Vec<(u32, u32)>
+    ensures { result ≡ a.now }
+{
+    let mut out = Vec::new();
+    for &x in a {
+        out.push(x);
+    }
+    out
+}
+
+/// What is left of `a` without `b`, after `out`.
+fn minus_into(out: &mut Vec<(u32, u32)>, unicode: bool, a: (u32, u32), b: (u32, u32))
+    ensures { out.new ≡ out.old ++ specs.minus unicode a b }
+{
+    if b.0 <= a.0 && a.1 <= b.1 {
+        return;
+    }
+    if smaller(a.1, b.1) < larger(a.0, b.0) {
+        out.push(a);
+        return;
+    }
+    if a.0 < b.0 {
+        out.push((a.0, prev(unicode, b.0)));
+    }
+    if b.1 < a.1 {
+        out.push((next(unicode, b.1), a.1));
+    }
+}
+
+/// Each range of `a` without `b`, after `out`.
+fn minus_all_into(out: &mut Vec<(u32, u32)>, unicode: bool, a: &[(u32, u32)], b: (u32, u32))
+    ensures { out.new ≡ out.old ++ specs.minus_all unicode a.now b }
+{
+    for &x in a {
+        minus_into(out, unicode, x, b);
+    }
+}
+
+/// `a` without each range of `b`.
+pub fn difference(unicode: bool, a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.diff unicode a.now b.now }
+{
+    if is_canon(a) && is_canon(b) {
+        return diff_walk(unicode, a, b);
+    }
+    let mut cur = copy(a);
+    for &y in b {
+        let mut rest = Vec::new();
+        minus_all_into(&mut rest, unicode, cur.as_slice(), y);
+        cur = rest;
+    }
+    cur
+}
+
+/// What `a` shares with each range of `b`, after `out`.
+fn meet_all_into(out: &mut Vec<(u32, u32)>, a: (u32, u32), b: &[(u32, u32)])
+    ensures { out.new ≡ out.old ++ specs.meet_all a b.now }
+{
+    for &y in b {
+        let lo = larger(a.0, y.0);
+        let hi = smaller(a.1, y.1);
+        if lo <= hi {
+            out.push((lo, hi));
+        }
+    }
+}
+
+/// Each range of `a` with each range of `b`.
+/// The intersection of two classes in the canonical form, by one walk over both.
+fn walk(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.walk a.now b.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut j = 0;
+    while i < a.len() && j < b.len() {
+        let x = a[i];
+        let y = b[j];
+        if y.1 < x.0 {
+            j += 1;
+        } else if x.1 < y.0 {
+            i += 1;
+        } else {
+            let lo = larger(x.0, y.0);
+            let hi = smaller(x.1, y.1);
+            if lo <= hi {
+                out.push((lo, hi));
+            }
+            if x.1 < y.1 {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The intersection: by one walk over both, if both are in the canonical form.
+pub fn intersection(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.inter a.now b.now }
+{
+    if is_canon(a) && is_canon(b) {
+        return walk(a, b);
+    }
+    let mut out = Vec::new();
+    for &x in a {
+        meet_all_into(&mut out, x, b);
+    }
+    out
+}
+
+fn before(a: (u32, u32), b: (u32, u32)) -> bool
+    ensures { result ≡ specs.before a b }
+{
+    a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
+}
+
+/// `x` put before the first range of `v` that it comes before.
+fn insert(v: &[(u32, u32)], x: (u32, u32)) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.insert x v.now }
+{
+    let mut out = Vec::new();
+    let mut placed = false;
+    for &y in v {
+        if !placed && !before(y, x) {
+            out.push(x);
+            placed = true;
+        }
+        out.push(y);
+    }
+    if !placed {
+        out.push(x);
+    }
+    out
+}
+
+fn touch(a: (u32, u32), b: (u32, u32)) -> bool
+    ensures { result ≡ specs.touch a b }
+{
+    let m = smaller(a.1, b.1);
+    let up = if m < 4294967295 { m + 1 } else { m };
+    larger(a.0, b.0) <= up
+}
+
+/// One more than `x`, unless that would not fit.
+fn sat(x: u32) -> u32
+    ensures { result ≡ specs.sat x }
+{
+    if x < 0xFFFF_FFFF { x + 1 } else { x }
+}
+
+/// Whether `a` is in the canonical form: in order, each range ending before the next one starts, with a gap.
+pub fn is_canon(a: &[(u32, u32)]) -> bool
+    ensures { result ≡ specs.canon a.now }
+{
+    let mut ok = true;
+    let mut prev: Option<(u32, u32)> = None;
+    for &x in a {
+        let good = match prev {
+            None => x.0 <= x.1 && x.1 <= 0xFFFF_FFFF,
+            Some(p) => sat(p.1) < x.0 && x.0 <= x.1 && x.1 <= 0xFFFF_FFFF,
+        };
+        ok = ok && good;
+        prev = Some(x);
+    }
+    ok
+}
+
+/// Whether each range starts no later than it ends.
+fn fits(a: &[(u32, u32)]) -> bool
+    ensures { result ≡ specs.fits a.now }
+{
+    let mut ok = true;
+    for &x in a {
+        ok = ok && x.0 <= x.1 && x.1 <= 0xFFFF_FFFF;
+    }
+    ok
+}
+
+/// Two classes merged, of two ranges the one first that `before` puts first, and those that overlap or touch joined:
+/// for two classes in the canonical form, their union.
+fn join_merged(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.merge_from None (specs.mrg a.now b.now) }
+{
+    let mut out = Vec::new();
+    let mut cur: Option<(u32, u32)> = None;
+    let mut i = 0;
+    let mut j = 0;
+    while i < a.len() || j < b.len() {
+        let (t, next_i, next_j) = pick(a, b, i, j);
+        cur = put(&mut out, cur, t);
+        i = next_i;
+        j = next_j;
+    }
+    if let Some(c) = cur {
+        out.push(c);
+    }
+    out
+}
+
+/// The next range of the merge of `a` from `i` and `b` from `j`, and where each goes on.
+fn pick(a: &[(u32, u32)], b: &[(u32, u32)], i: usize, j: usize) -> ((u32, u32), usize, usize)
+    requires { (i < length a.now) ⊎ (j < length b.now) }
+    ensures next {
+        specs.mrg (drop i a.now) (drop j b.now) ≡ result.0 ∷ specs.mrg (drop result.1 a.now) (drop result.2 b.now)
+    }
+    ensures moves {
+        ((result.1 ≡ i + 1) × (result.2 ≡ j) × (i < length a.now))
+            ⊎ ((result.1 ≡ i) × (result.2 ≡ j + 1) × (j < length b.now))
+    }
+{
+    if j >= b.len() {
+        (a[i], i + 1, j)
+    } else if i >= a.len() {
+        (b[j], i, j + 1)
+    } else if before(b[j], a[i]) {
+        (b[j], i, j + 1)
+    } else {
+        (a[i], i + 1, j)
+    }
+}
+
+/// The range `t` joined to the one being joined, `cur`, if they touch; otherwise `cur` is written out, and `t` is the
+/// one being joined.
+fn put(out: &mut Vec<(u32, u32)>, cur: Option<(u32, u32)>, t: (u32, u32)) -> Option<(u32, u32)>
+    ensures {
+        (r : List (ℕ × ℕ)) → out.new ++ specs.merge_from result r ≡ out.old ++ specs.merge_from cur (t ∷ r)
+    }
+{
+    match cur {
+        None => Some(t),
+        Some(c) => {
+            if touch(c, t) {
+                Some((smaller(c.0, t.0), larger(c.1, t.1)))
+            } else {
+                out.push(c);
+                Some(t)
+            }
+        }
+    }
+}
+
+/// The canonical form of a class whose ranges each start no later than they end: of each half, then joined.
+fn by_halves(a: &[(u32, u32)]) -> Vec<(u32, u32)>
+    requires { specs.fits a.now ≡ true }
+    ensures form { specs.canon result ≡ true }
+    ensures members { (c : ℕ) → specs.member result c ≡ specs.member a.now c }
+{
+    if a.len() <= 1 {
+        return copy(a);
+    }
+    let (front, back) = a.split_at(a.len() / 2);
+    let x = by_halves(front);
+    let y = by_halves(back);
+    join_merged(x.as_slice(), y.as_slice())
+}
+
+/// The ranges in order, those that overlap or touch joined. A class already in that form is copied, and one whose
+/// ranges each start no later than they end is put in that form by halves.
+pub fn canonical(a: &[(u32, u32)]) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.canonical a.now }
+{
+    if is_canon(a) {
+        return copy(a);
+    }
+    if fits(a) {
+        return by_halves(a);
+    }
+    sort_and_join(a)
+}
+
+/// The ranges sorted by insertion, then those that overlap or touch joined.
+fn sort_and_join(a: &[(u32, u32)]) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.canonical a.now }
+{
+    let mut sorted: Vec<(u32, u32)> = Vec::new();
+    for &x in a {
+        sorted = insert(sorted.as_slice(), x);
+    }
+    let mut out = Vec::new();
+    let mut cur: Option<(u32, u32)> = None;
+    for &x in sorted.as_slice() {
+        match cur {
+            None => cur = Some(x),
+            Some(c) => {
+                if touch(c, x) {
+                    cur = Some((smaller(c.0, x.0), larger(c.1, x.1)));
+                } else {
+                    out.push(c);
+                    cur = Some(x);
+                }
+            }
+        }
+    }
+    if let Some(c) = cur {
+        out.push(c);
+    }
+    out
+}
+
+/// Everything there can be.
+pub fn full(unicode: bool) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.full unicode }
+{
+    let mut out = Vec::new();
+    out.push((0, top(unicode)));
+    out
+}
+
+/// The members of either class, in canonical form.
+pub fn union(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.canonical (a.now ++ b.now) }
+{
+    if is_canon(a) && is_canon(b) {
+        return join_merged(a, b);
+    }
+    let mut all = copy(a);
+    for &y in b {
+        all.push(y);
+    }
+    canonical(all.as_slice())
+}
+
+/// What is left of `cur` without `b`. A part below `b` is written out, since the ranges after `b` start later; the
+/// part above `b` is the one left to cut.
+fn cut(out: &mut Vec<(u32, u32)>, unicode: bool, cur: Option<(u32, u32)>, b: (u32, u32)) -> Option<(u32, u32)>
+    ensures {
+        (bs : List (ℕ × ℕ)) → b.0 ≤ b.1 → specs.above b.1 bs ≡ true
+            → out.new ++ specs.diff unicode (specs.opt result) bs
+                ≡ out.old ++ specs.diff unicode (specs.minus_all unicode (specs.opt cur) b) bs
+    }
+{
+    match cur {
+        None => None,
+        Some(r) => {
+            if b.0 <= r.0 && r.1 <= b.1 {
+                None
+            } else if smaller(r.1, b.1) < larger(r.0, b.0) {
+                Some(r)
+            } else {
+                if r.0 < b.0 {
+                    out.push((r.0, prev(unicode, b.0)));
+                }
+                if b.1 < r.1 {
+                    Some((next(unicode, b.1), r.1))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Whether no range from `y` on can cut the range being cut: it ends before `y` starts.
+fn clear(cur: Option<(u32, u32)>, y: (u32, u32)) -> bool
+    ensures { result ≡ specs.clear cur y }
+{
+    match cur {
+        None => true,
+        Some(r) => r.0 < y.0 && r.1 < y.0,
+    }
+}
+
+/// The difference of two classes in the canonical form, by one walk over both: each range of `a` is cut by the
+/// ranges of `b` that reach it, and the ranges of `b` that end before it are passed for good.
+fn diff_walk(unicode: bool, a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)>
+    requires { (specs.canon a.now && specs.canon b.now) ≡ true }
+    ensures { result ≡ specs.diff unicode a.now b.now }
+{
+    let mut out = Vec::new();
+    let mut j = 0;
+    for &x in a {
+        while j < b.len() && b[j].1 < x.0 {
+            j += 1;
+        }
+        let mut cur = Some(x);
+        let mut k = j;
+        while k < b.len() && !clear(cur, b[k]) {
+            cur = cut(&mut out, unicode, cur, b[k]);
+            k += 1;
+        }
+        if let Some(r) = cur {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// Everything there can be without a class in the canonical form, by one walk over it.
+fn negate_walk(unicode: bool, a: &[(u32, u32)]) -> Vec<(u32, u32)>
+    requires { specs.canon a.now ≡ true }
+    ensures { result ≡ specs.diff unicode (specs.full unicode) a.now }
+{
+    let mut out = Vec::new();
+    let mut cur: Option<(u32, u32)> = Some((0, top(unicode)));
+    for &b in a {
+        cur = cut(&mut out, unicode, cur, b);
+    }
+    if let Some(r) = cur {
+        out.push(r);
+    }
+    out
+}
+
+/// What there can be that is not in the class.
+pub fn negate(unicode: bool, a: &[(u32, u32)]) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.diff unicode (specs.full unicode) a.now }
+{
+    if is_canon(a) {
+        return negate_walk(unicode, a);
+    }
+    let all = full(unicode);
+    difference(unicode, all.as_slice(), a)
+}
+
+/// The members of one class and not of both.
+pub fn symmetric_difference(unicode: bool, a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)>
+    ensures { result ≡ specs.diff unicode (specs.canonical (a.now ++ b.now)) (specs.inter a.now b.now) }
+{
+    let all = union(a, b);
+    let both = intersection(a, b);
+    difference(unicode, all.as_slice(), both.as_slice())
+}

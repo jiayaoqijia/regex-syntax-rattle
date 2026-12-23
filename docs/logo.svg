@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="regex-syntax-rattle: a bracketed class of ranges that overlap and are joined, and a check mark">
+  <rect width="128" height="128" rx="28" fill="#1b1830"/>
+  <g fill="none" stroke="#c9a7ff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 44 L16 44 L16 104 L26 104"/>
+    <path d="M102 44 L112 44 L112 104 L102 104"/>
+  </g>
+  <g stroke-linecap="round" stroke-width="7">
+    <path d="M30 62 L62 62" stroke="#c9a7ff" opacity="0.6"/>
+    <path d="M50 74 L86 74" stroke="#c9a7ff" opacity="0.6"/>
+    <path d="M30 90 L86 90" stroke="#c9a7ff"/>
+    <path d="M94 90 L98 90" stroke="#c9a7ff"/>
+  </g>
+  <path d="M62 30 L72 40 L90 18" fill="none" stroke="#5fe3a1" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

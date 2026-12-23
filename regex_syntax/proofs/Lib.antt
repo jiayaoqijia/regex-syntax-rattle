@@ -1,0 +1,301 @@
+-- Copyright 2026 The regex-syntax-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from RattleGenerated.Prelude use
+    ◌+◌, None, Option, Bool, leb, ◌&&◌, List, Some, true, false, [], ◌<◌, ◌∷◌, max, min, ◌<◌, drop, length, ◌++◌, inl,
+    inr, ℕ, ◌⊎◌, ◌≤◌, ◌≡◌
+from native.List use get_elem?
+from Rattle.regex_syntax.specs use canon, canon_from, clear, diff, minus_all, opt, meet, mrg, next, prev, walk
+from Rattle.regex_syntax.specs.Lemmas.Negate use
+    canon_at, cut_done, diff_append, diff_nil, skip_low, above_from, cut_below, cut_gone, cut_kept, cut_parts,
+    cut_split, diff_head, prev_le
+from Rattle.regex_syntax.specs.Lemmas.Canon use canon_tail_c
+from Rattle.regex_syntax.specs.Lemmas.Classes use Ordered
+from Rattle.regex_syntax.specs.Lemmas.Walk use
+    meet_none, meet_one, walk_done, walk_inter, walk_meet_a, walk_meet_b, walk_pass_a, walk_pass_b
+from Rattle.regex_syntax.crate.needs use class-canonical-returns-then-is_canon-goal
+from Rattle.regex_syntax.crate.needs use class-intersection-returns-then-is_canon-goal
+from Rattle.regex_syntax.crate.needs use class-canonical-returns-then-fits-goal, class-union-returns-then-is_canon-goal
+from Rattle.regex_syntax.crate.needs use
+    class-by_halves-returns-then-len-le1-clause-form-goal, class-by_halves-by_halves-x-requires-goal,
+    class-by_halves-by_halves-y-requires-goal, class-by_halves-returns-clause-form-goal,
+    class-by_halves-returns-clause-members-goal
+from Rattle.regex_syntax.crate.needs use
+    class-diff_walk-returns-goal, class-diff_walk-loop-j-preserved-goal, class-diff_walk-loop-k-init-goal,
+    class-diff_walk-loop-k-preserved-goal, class-diff_walk-loop-x-preserved-goal
+from Rattle.regex_syntax.crate.needs use class-cut-returns-goal, class-negate_walk-loop-b-preserved-goal
+from Rattle.regex_syntax.crate.needs use class-join_merged-returns-goal, class-pick-returns-clause-next-goal
+from Rattle.regex_syntax.specs.Lemmas.Union use mrg_end, mrg_rest_a, mrg_rest_b, mrg_take_a, mrg_take_b
+from Rattle.regex_syntax.specs.Lemmas.Union use
+    canon_same, canon_small, fits_take, fits_drop, member_halves, union_canon, union_walk, member_joined, canon_parts
+from Rattle.regex_syntax.crate.needs use class-walk-loop-i-preserved-goal, class-walk-returns-goal
+from Rattle.regex_syntax.specs.Lemmas.Canon use canonical_canon
+
+pub ruleset default_tactic = (with_elements, append-nil, append_assoc)
+
+-- A class in the canonical form is copied: it is its own canonical form.
+pub class-canonical-returns-then-is_canon {𝓁} : class-canonical-returns-then-is_canon-goal {𝓁}
+class-canonical-returns-then-is_canon known =
+    known.copy.ensures.value ∙ sym (canonical_canon _ (sym known.is_canon.ensures.value ∙ known.if-is_canon.is))
+
+pub class-walk-loop-i-preserved {𝓁} : class-walk-loop-i-preserved-goal {𝓁}
+class-walk-loop-i-preserved known =
+    let a : List (ℕ × ℕ) = known.args.a.now in
+    let b : List (ℕ × ℕ) = known.args.b.now in
+    let i : ℕ = known.loop-i.i in
+    let j : ℕ = known.loop-i.j in
+    let x : ℕ × ℕ = known.element-a.value in
+    let y : ℕ × ℕ = known.element-b.value in
+    let ha : get_elem? a i ≡ Some x = known.element-a.is in
+    let hb : get_elem? b j ≡ Some y = known.element-b.is in
+    let inv : known.loop-i.out ++ walk (drop i a) (drop j b) ≡ walk a b = known.loop-i.invariant in
+    elim known.if-y-x.branch [
+        inl way ↦ rw (way.out-is, way.i-is, way.j-is, way.j.is)
+            (walk_pass_b known.loop-i.out a b i j x y ha hb way.if-y-x.is inv)
+      | inr way ↦ rw (way.out-is, way.i-is, way.j-is) (elim way.if-x-y.branch [
+            inl w ↦ rw (w.out-is, w.i-is, w.j-is, w.i.is)
+                (walk_pass_a known.loop-i.out a b i j x y ha hb way.if-y-x.is w.if-x-y.is inv)
+          | inr w ↦
+                let o : w.if-lo-hi.out ≡ known.loop-i.out ++ meet x y = elim w.if-lo-hi.branch [
+                    inl v ↦
+                        let m : meet x y ≡ [ (max x.0 y.0, min x.1 y.1) ] =
+                            meet_one x y
+                                (grind (w.larger-lo.ensures.value, w.smaller-hi.ensures.value, v.if-lo-hi.is)) in
+                        grind (v.out-is, v.push.ensures.value, w.larger-lo.ensures.value, w.smaller-hi.ensures.value, m)
+                  | inr v ↦
+                        let m : meet x y ≡ [] =
+                            meet_none x y
+                                (grind (w.larger-lo.ensures.value, w.smaller-hi.ensures.value, v.if-lo-hi.is)) in
+                        grind (v.out-is, m, append-nil known.loop-i.out) ] in
+                rw (w.out-is, w.i-is, w.j-is) (elim w.if-x-y-else-x-y.branch [
+                    inl v ↦ rw (v.i-is, v.j-is, v.i.is)
+                        (walk_meet_a known.loop-i.out w.if-lo-hi.out a b i j x y ha hb way.if-y-x.is w.if-x-y.is
+                            v.if-x-y-else-x-y.is o inv)
+                  | inr v ↦ rw (v.i-is, v.j-is, v.j.is)
+                        (walk_meet_b known.loop-i.out w.if-lo-hi.out a b i j x y ha hb way.if-y-x.is w.if-x-y.is
+                            v.if-x-y-else-x-y.is o inv) ]) ]) ]
+
+pub class-walk-returns {𝓁} : class-walk-returns-goal {𝓁}
+class-walk-returns known =
+    let a : List (ℕ × ℕ) = known.args.a.now in
+    let b : List (ℕ × ℕ) = known.args.b.now in
+    let i : ℕ = known.loop-i.i in
+    let j : ℕ = known.loop-i.j in
+    let ends : (length a ≤ i) ⊎ (length b ≤ j) = elim known.not-then-i-len.branch [
+        inl w ↦ inl (grind (known.len.ensures.value, w.if-i-len.is))
+      | inr w ↦ inr (grind (w.len-then-i-len.ensures.value, w.if-j-len.is)) ] in
+    walk_done known.loop-i.out a b i j ends known.loop-i.invariant
+
+-- Two classes in the canonical form are walked: the walk is their intersection.
+pub class-intersection-returns-then-is_canon {𝓁} : class-intersection-returns-then-is_canon-goal {𝓁}
+class-intersection-returns-then-is_canon known =
+    known.walk.ensures.value
+    ∙ walk_inter known.args.a.now known.args.b.now (sym known.is_canon.ensures.value ∙ known.if-is_canon.is)
+        (sym known.is_canon-then-is_canon.ensures.value ∙ known.if-is_canon-then-is_canon.is)
+
+-- A class whose ranges each start no later than they end is put in the canonical form by halves.
+pub class-canonical-returns-then-fits {𝓁} : class-canonical-returns-then-fits-goal {𝓁}
+class-canonical-returns-then-fits known =
+    canon_same known.args.a.now known.by_halves.result (sym known.fits.ensures.value ∙ known.if-fits.is)
+        known.by_halves.ensures.form known.by_halves.ensures.members
+
+-- Two classes in the canonical form are joined by one walk.
+pub class-union-returns-then-is_canon {𝓁} : class-union-returns-then-is_canon-goal {𝓁}
+class-union-returns-then-is_canon known =
+    known.join_merged.ensures.value
+    ∙ union_walk known.args.a.now known.args.b.now (sym known.is_canon.ensures.value ∙ known.if-is_canon.is)
+        (sym known.is_canon-then-is_canon.ensures.value ∙ known.if-is_canon-then-is_canon.is)
+
+pub class-by_halves-returns-then-len-le1-clause-form {𝓁} : class-by_halves-returns-then-len-le1-clause-form-goal {𝓁}
+class-by_halves-returns-then-len-le1-clause-form known =
+    rw known.copy.ensures.value
+        (canon_small known.args.a.now (grind (known.len.ensures.value, known.if-len-le1.is)) known.requires)
+
+pub class-by_halves-by_halves-x-requires {𝓁} : class-by_halves-by_halves-x-requires-goal {𝓁}
+class-by_halves-by_halves-x-requires known =
+    rw known.split_at-front.ensures.front (fits_take _ known.args.a.now known.requires)
+
+pub class-by_halves-by_halves-y-requires {𝓁} : class-by_halves-by_halves-y-requires-goal {𝓁}
+class-by_halves-by_halves-y-requires known =
+    rw known.split_at-front.ensures.rest (fits_drop _ known.args.a.now known.requires)
+
+pub class-by_halves-returns-clause-form {𝓁} : class-by_halves-returns-clause-form-goal {𝓁}
+class-by_halves-returns-clause-form known =
+    rw (known.join_merged.ensures.value, known.as_slice.ensures.value, known.as_slice-2.ensures.value)
+        (union_canon known.by_halves-x.result known.by_halves-y.result known.by_halves-x.ensures.form
+            known.by_halves-y.ensures.form)
+
+pub class-by_halves-returns-clause-members {𝓁} : class-by_halves-returns-clause-members-goal {𝓁}
+class-by_halves-returns-clause-members known c =
+    let xs : List (ℕ × ℕ) = known.by_halves-x.result in
+    let ys : List (ℕ × ℕ) = known.by_halves-y.result in
+    let ox : Ordered xs = (canon_parts xs known.by_halves-x.ensures.form).1 in
+    let oy : Ordered ys = (canon_parts ys known.by_halves-y.ensures.form).1 in
+    rw (known.join_merged.ensures.value, known.as_slice.ensures.value, known.as_slice-2.ensures.value)
+        (member_joined xs ys c ox oy
+        ∙ rw (known.by_halves-x.ensures.members c, known.by_halves-y.ensures.members c,
+            known.split_at-front.ensures.front, known.split_at-front.ensures.rest) (member_halves _ known.args.a.now c))
+
+pub class-join_merged-returns {𝓁} : class-join_merged-returns-goal {𝓁}
+class-join_merged-returns known =
+    let a : List (ℕ × ℕ) = known.args.a.now in
+    let b : List (ℕ × ℕ) = known.args.b.now in
+    let ends : mrg (drop known.loop-i.i a) (drop known.loop-i.j b) ≡ [] =
+        mrg_end a b known.loop-i.i known.loop-i.j (grind (known.len.ensures.value, known.if-i-len.is))
+            (grind (known.len-else-i-len.ensures.value, known.if-j-len.is)) in
+    elim known.after-match-cur.branch [
+        inl w ↦ w.out-is ∙ w.push.ensures.value ∙ (rw (ends, w.in-Some.is) at known.loop-i.invariant)
+      | inr w ↦ w.out-is ∙ sym (append-nil known.loop-i.out) ∙ (rw (ends, w.in-None.is) at known.loop-i.invariant) ]
+
+pub class-pick-returns-clause-next {𝓁} : class-pick-returns-clause-next-goal {𝓁}
+class-pick-returns-clause-next known =
+    let a : List (ℕ × ℕ) = known.args.a.now in
+    let b : List (ℕ × ℕ) = known.args.b.now in
+    let i : ℕ = known.args.i in
+    let j : ℕ = known.args.j in
+    elim known.if-j-len.branch [
+        inl w ↦ rw w.value-is
+            (mrg_rest_a a b i j w.element-a.value (grind (known.len.ensures.value, w.if-j-len.is)) w.element-a.is)
+      | inr w ↦ rw w.value-is (elim w.if-i-len.branch [
+            inl v ↦ rw v.value-is
+                (mrg_rest_b a b i j v.element-b.value (grind (w.len-else-j-len.ensures.value, v.if-i-len.is))
+                    v.element-b.is)
+          | inr v ↦
+                let x : ℕ × ℕ = v.element-a.value in
+                let y : ℕ × ℕ = v.element-b.value in
+                rw v.value-is (elim v.if-before.branch [
+                    inl u ↦ rw u.value-is
+                        (mrg_take_b a b i j x y v.element-a.is v.element-b.is
+                            (sym v.before-2.ensures.value ∙ u.if-before.is))
+                  | inr u ↦ rw u.value-is
+                        (mrg_take_a a b i j x y v.element-a.is v.element-b.is
+                            (sym v.before-2.ensures.value ∙ u.if-before.is)) ]) ]) ]
+
+pub class-cut-returns {𝓁} : class-cut-returns-goal {𝓁}
+class-cut-returns known bs h0 h1 = elim known.match-cur.branch [
+    inl w ↦ rw (w.end-out, w.value-is, w.in-None.is) (λ i. known.args.out.old ++ diff known.args.unicode [] bs)
+  | inr w ↦
+        let r : ℕ × ℕ = w.in-Some.field-0 in
+        rw (w.value-is, w.in-Some.is) (elim w.after-if-b-r.branch [
+            inl v ↦ rw (v.end-out, v.value-is, cut_gone known.args.unicode r known.args.b v.if-b-r.is v.if-r-b.is)
+                (λ i. known.args.out.old ++ diff known.args.unicode [] bs)
+          | inr v ↦
+                let u : Bool = known.args.unicode in
+                let b : ℕ × ℕ = known.args.b in
+                let n : (leb b.0 r.0 && leb r.1 b.1) ≡ false = elim v.not-then-b-r.branch [
+                    inl q ↦ grind (q.if-b-r.is)
+                  | inr q ↦ grind (q.if-r-b.is) ] in
+                let lo : v.smaller.result ≡ min r.1 b.1 = v.smaller.ensures.value in
+                let hi : v.larger.result ≡ max r.0 b.0 = v.larger.ensures.value in
+                rw v.value-is (elim v.if-smaller-larger.branch [
+                    inl q ↦ rw (q.end-out, q.value-is, cut_kept u r b n (grind (q.if-smaller-larger.is, lo, hi)))
+                        (λ i. known.args.out.old ++ diff u [ r ] bs)
+                  | inr q ↦
+                        let out0 : List (ℕ × ℕ) = known.args.out.old in
+                        let out1 : List (ℕ × ℕ) = known.args.out.new in
+                        let res : Option (ℕ × ℕ) = q.if-b-r-else-smaller-larger.value in
+                        let lo_part
+                          : ((r.0 < b.0) × (out1 ≡ out0 ++ [ (r.0, prev u b.0) ])) ⊎ ((b.0 ≤ r.0) × (out1 ≡ out0)) =
+                          elim q.if-r-b-else-smaller-larger.branch [
+                            inl p ↦ inl (p.if-r-b-else-smaller-larger.is,
+                                rw p.prev.ensures.value at p.push.ensures.value)
+                          | inr p ↦ inr (p.if-r-b-else-smaller-larger.is, p.end-out) ] in
+                        let hi_part : ((b.1 < r.1) × (res ≡ Some (next u b.1, r.1))) ⊎ ((r.1 ≤ b.1) × (res ≡ None)) =
+                          elim q.if-b-r-else-smaller-larger.branch [
+                            inl p ↦ inl (p.if-b-r-else-smaller-larger.is, rw p.next.ensures.value at p.value-is)
+                          | inr p ↦ inr (p.if-b-r-else-smaller-larger.is, p.value-is) ] in
+                        rw q.value-is (cut_split u known.args.out.old known.args.out.new r b
+                            q.if-b-r-else-smaller-larger.value bs n (grind (q.if-smaller-larger.is, lo, hi)) h0 h1
+                            lo_part hi_part) ]) ]) ]
+
+pub class-negate_walk-loop-b-preserved {𝓁} : class-negate_walk-loop-b-preserved-goal {𝓁}
+class-negate_walk-loop-b-preserved known =
+    let rest : List (ℕ × ℕ) = known.borrow-next.new in
+    let b : ℕ × ℕ = known.in-Some.field-0.now in
+    let it : known.loop-b.b-iterator ≡ b ∷ rest = (rw known.in-Some.is at known.next.ensures.value).lower in
+    let k : canon (b ∷ rest) ≡ true = rw it at known.loop-b.invariant.1 in
+    let kb : canon_from (Some b) rest ≡ true = grind (k) in
+    let ob : b.0 ≤ b.1 = grind (k) in
+    let step = known.cut-cur.ensures.value rest ob (above_from b rest kb) in
+    let inv0 = rw it at known.loop-b.invariant.0 in
+    (step ∙ inv0, canon_tail_c b rest kb)
+
+pub class-diff_walk-returns {𝓁} : class-diff_walk-returns-goal {𝓁}
+class-diff_walk-returns known =
+    let u : Bool = known.args.unicode in
+    let out : List (ℕ × ℕ) = known.loop-x.out in
+    let rest : List (ℕ × ℕ) = drop known.loop-x.j known.args.b.now in
+    let e : known.loop-x.x-iterator ≡ [] = (rw known.in-None-next.is at known.next.ensures.value).lower.0 in
+    let inv : out ++ diff u [] rest ≡ diff u known.args.a.now known.args.b.now = rw e at known.loop-x.invariant.0 in
+    sym (append-nil out) ∙ ap (λ l. out ++ l) (sym (diff_nil u rest)) ∙ inv
+
+pub class-diff_walk-loop-j-preserved {𝓁} : class-diff_walk-loop-j-preserved-goal {𝓁}
+class-diff_walk-loop-j-preserved known =
+    let u : Bool = known.args.unicode in
+    let b : List (ℕ × ℕ) = known.args.b.now in
+    let j : ℕ = known.loop-j.j in
+    let x : ℕ × ℕ = known.in-Some.field-0.now in
+    let it : List (ℕ × ℕ) = known.borrow-next.new in
+    let y : ℕ × ℕ = known.element-b.value in
+    let hy : get_elem? b j ≡ Some y = known.element-b.is in
+    let inv = known.loop-j.invariant in
+    let opened = rw (drop_next b j hy) at inv.0 in
+    let passed = rw (skip_low u x it (drop (j + 1) b) y inv.1 known.if-b-x.is) at opened in
+    rw known.j.is (passed, inv.1, (canon_at b j y inv.2 hy).2)
+
+pub class-diff_walk-loop-k-init {𝓁} : class-diff_walk-loop-k-init-goal {𝓁}
+class-diff_walk-loop-k-init known =
+    let u : Bool = known.args.unicode in
+    let x : ℕ × ℕ = known.in-Some.field-0.now in
+    let it : List (ℕ × ℕ) = known.borrow-next.new in
+    let rest : List (ℕ × ℕ) = drop known.loop-j.j known.args.b.now in
+    let inv = known.loop-j.invariant in
+    let kx : canon_from (Some x) it ≡ true = grind (inv.1) in
+    let out : List (ℕ × ℕ) = known.loop-x.out in
+    (append_assoc out (diff u [ x ] rest) (diff u it rest)
+        ∙ ap (λ l. out ++ l) (sym (diff_append u [ x ] it rest)) ∙ inv.0,
+        canon_tail_c x it kx, inv.2, inv.2)
+
+pub class-diff_walk-loop-k-preserved {𝓁} : class-diff_walk-loop-k-preserved-goal {𝓁}
+class-diff_walk-loop-k-preserved known =
+    let u : Bool = known.args.unicode in
+    let b : List (ℕ × ℕ) = known.args.b.now in
+    let k : ℕ = known.loop-k.k in
+    let y : ℕ × ℕ = known.element-b.value in
+    let hy : get_elem? b k ≡ Some y = known.element-b.is in
+    let inv = known.loop-k.invariant in
+    let at = canon_at b k y inv.3 hy in
+    let out0 : List (ℕ × ℕ) = known.loop-k.out in
+    let out1 : List (ℕ × ℕ) = known.borrow-cut.new in
+    let d : List (ℕ × ℕ) = diff u known.borrow-next.new (drop known.loop-j.j b) in
+    let x1 : List (ℕ × ℕ) = diff u (opt known.cut-cur.result) (drop (k + 1) b) in
+    let y0 : List (ℕ × ℕ) = diff u (minus_all u (opt known.loop-k.cur) y) (drop (k + 1) b) in
+    let step : out1 ++ x1 ≡ out0 ++ y0 = known.cut-cur.ensures.value (drop (k + 1) b) at.0 at.1 in
+    let inv0 : (out0 ++ y0) ++ d ≡ diff u known.args.a.now b = rw (drop_next b k hy) at inv.0 in
+    rw known.k.is (ap (λ l. l ++ d) step ∙ inv0, inv.1, inv.2, at.2)
+
+pub class-diff_walk-loop-x-preserved {𝓁} : class-diff_walk-loop-x-preserved-goal {𝓁}
+class-diff_walk-loop-x-preserved known =
+    let u : Bool = known.args.unicode in
+    let b : List (ℕ × ℕ) = known.args.b.now in
+    let k : ℕ = known.loop-k.k in
+    let cur : Option (ℕ × ℕ) = known.loop-k.cur in
+    let out0 : List (ℕ × ℕ) = known.loop-k.out in
+    let d : List (ℕ × ℕ) = diff u known.borrow-next.new (drop known.loop-j.j b) in
+    let inv = known.loop-k.invariant in
+    let stop : (length b ≤ k) ⊎ ((y : ℕ × ℕ) × (get_elem? b k ≡ Some y) × (clear cur y ≡ true)) =
+        elim known.not-then-k-len.branch [
+            inl w ↦ inl (grind (known.len-2.ensures.value, w.if-k-len.is))
+          | inr w ↦ inr (w.element-b.value, w.element-b.is, sym w.clear.ensures.value ∙ w.if-not-clear.is) ] in
+    let left : (out0 ++ opt cur) ++ d ≡ diff u known.args.a.now b = rw (cut_done u cur b k inv.3 stop) at inv.0 in
+    let done : known.after-match-cur.out ++ d ≡ diff u known.args.a.now b = elim known.after-match-cur.branch [
+        inl w ↦ rw (w.out-is, w.push.ensures.value) (rw w.in-Some-cur.is at left)
+      | inr w ↦ rw w.out-is (ap (λ l. l ++ d) (sym (append-nil out0)) ∙ rw w.in-None.is at left) ] in
+    (done, inv.1, inv.2)

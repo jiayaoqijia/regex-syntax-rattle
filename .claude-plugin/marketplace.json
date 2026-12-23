@@ -1,0 +1,15 @@
+{
+  "name": "regex-syntax-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use regex-syntax-rattle, the syntax of regular expressions for Rattle: parse a pattern into the crate's Hir, print it back, and work with classes whose set operations are proved.",
+  "plugins": [
+    {
+      "name": "regex-syntax-rattle",
+      "source": "./",
+      "description": "Use regex-syntax-rattle, the syntax of regular expressions for Rattle: parse a pattern into the crate's Hir, print it back, and work with classes whose set operations are proved."
+    }
+  ]
+}
