@@ -281,13 +281,13 @@ build proves that none of them panics.
 flowchart LR
     pattern["pattern"] --> parse["<b>parse</b><br/>groups and classes<br/>on stacks, flags"]
     parse --> hir["<b>Hir</b><br/>the smart<br/>constructors"]
-    parse --> class["<b>class</b><br/>union, intersection,<br/>difference, negation"]
+    parse --> classes["<b>class</b><br/>union, intersection,<br/>difference, negation"]
     tables["<b>tables</b><br/>Unicode 16.0.0"] --> parse
     hir --> print["<b>print</b><br/>the printer, a dump"]
-    class --> hir
+    classes --> hir
     classDef proved fill:#d3f9d8,stroke:#2b8a3e,color:#1b1b1b
     classDef step fill:#d0ebff,stroke:#1971c2,color:#1b1b1b
-    class class proved
+    class classes proved
     class parse,hir,print,tables step
 ```
 
@@ -302,8 +302,9 @@ the parser ends.
 **Nodes in one list.** A `Hir` is a list of nodes, each part before the node that holds it, and the index of the top.
 `Hir::concat`, `alternation` and the other constructors are the crate's, and add nodes to the list.
 
-**Classes as lists of pairs.** A class is a `Vec<(u32, u32)>` of ranges, of code points or of bytes. The operations
-are written to be proved, not to be fast: see [Benchmarks](#benchmarks).
+**Classes as lists of pairs.** A class is a `Vec<(u32, u32)>` of ranges, of code points or of bytes. On
+classes in the canonical form the operations take one walk over both, proved to give what the simple definitions give:
+see [Benchmarks](#benchmarks).
 
 ## API
 
