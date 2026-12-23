@@ -19,5 +19,9 @@ pub(crate) fn print(p: &str) -> usize {
 }
 
 fn main() {
-    times::all();
+    if std::env::args().any(|a| a == "growth") {
+        times::growth();
+    } else {
+        times::all();
+    }
 }
